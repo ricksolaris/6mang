@@ -1,0 +1,42 @@
+.pose-gallery-dialog { box-sizing: border-box; width: min(1500px, 96vw); max-width: 96vw; height: 92vh; max-height: 92vh; padding: 0; border: 1px solid #cdd2cd; border-radius: 16px; background: #f7f8f4; color: #252d27; box-shadow: 0 24px 100px #0005; font: 14px/1.6 system-ui, sans-serif; }
+.pose-gallery-dialog::backdrop { background: #12181699; backdrop-filter: blur(3px); }
+.pose-gallery-dialog[open] { display: flex; flex-direction: column; }
+.pose-gallery-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 22px; border-bottom: 1px solid #dce1d8; }
+.pose-gallery-dialog h2 { margin: 0; font-size: 20px; }
+.pose-gallery-dialog p { margin: 6px 0 14px; color: #64705f; }
+.pose-gallery-dialog header p { margin: 2px 0 0; font-size: 12px; }
+.pose-gallery-dialog button, .pose-gallery-dialog a { font: inherit; }
+.pose-gallery-dialog button { padding: 8px 12px; border: 1px solid #c9d1c4; border-radius: 8px; background: white; color: inherit; cursor: pointer; }
+.pose-gallery-dialog button:disabled { opacity: .5; cursor: default; }
+.pose-gallery-dialog a { color: #3e6337; text-underline-offset: 3px; }
+.pose-gallery-dialog :focus-visible { outline: 2px solid #527d46; outline-offset: 3px; }
+.pose-gallery-dialog .pose-close { padding: 2px 8px; border: 0; background: transparent; font-size: 26px; }
+.pose-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; flex: 1; min-height: 0; }
+.pose-browser { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #101318; }
+.pose-browser iframe { width: 100%; flex: 1; min-height: 0; border: 0; background: #101318; }
+.pose-browser-bar { padding: 9px 16px; color: #c1c9bd; font-size: 12px; }
+.pose-browser-bar a { color: #c4ddb7; margin-left: 6px; }
+.pose-sidebar { padding: 20px; overflow: auto; border-left: 1px solid #dce1d8; }
+.pose-sidebar h3 { margin: 0 0 6px; font-size: 16px; }
+.pose-sidebar p, .pose-sidebar small { font-size: 12px; }
+.pose-drop { border: 1px dashed #91a488; border-radius: 10px; padding: 16px 12px; text-align: center; background: #edf2e8; margin-bottom: 16px; }
+.pose-drop.dragover { border-color: #3e6337; background: #dce9d2; }
+.pose-gallery-dialog label { display: block; margin: 14px 0 6px; }
+.pose-gallery-dialog input[type="url"], .pose-gallery-dialog textarea { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid #c9d1c4; border-radius: 7px; font: inherit; background: white; color: inherit; }
+.pose-gallery-dialog textarea { resize: vertical; min-height: 120px; font-size: 12px; line-height: 1.7; }
+.pose-link-row { display: flex; gap: 6px; }
+.pose-link-row input { min-width: 0; }
+.pose-link-row button { flex-shrink: 0; }
+.pose-gallery-dialog .pose-workflow-label { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.pose-gallery-dialog input[type="checkbox"] { accent-color: #3e6337; }
+.pose-picked { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.pose-picked figure { margin: 0; position: relative; min-width: 0; }
+.pose-picked img { width: 100%; aspect-ratio: 3/4; object-fit: contain; background: white; border: 1px solid #dce1d8; border-radius: 7px; }
+.pose-picked figcaption { font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pose-picked button { position: absolute; top: 3px; right: 3px; padding: 0 5px; background: #fff; line-height: 22px; }
+.pose-gallery-dialog footer { display: flex; justify-content: space-between; align-items: center; gap: 18px; border-top: 1px solid #dce1d8; padding: 12px 22px; }
+.pose-gallery-dialog output { font-size: 12px; color: #53654b; white-space: pre-line; }
+.pose-gallery-dialog output.error { color: #b13c2a; }
+.pose-gallery-dialog .pose-add { background: #354e2d; color: white; border-color: #354e2d; white-space: nowrap; }
+@media (max-width: 800px) { .pose-layout { grid-template-columns: minmax(0, 1fr) 260px; } .pose-sidebar { padding: 12px; } }
+@media (max-width: 580px) { .pose-layout { display: flex; flex-direction: column; overflow: auto; } .pose-browser { min-height: 55vh; } .pose-sidebar { overflow: visible; border-left: 0; } .pose-gallery-dialog header, .pose-gallery-dialog footer { padding: 10px 14px; } }

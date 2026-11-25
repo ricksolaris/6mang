@@ -18,13 +18,61 @@ function isSeedream5ProModel(model) {
   return /^(?:doubao-|dola-)?seedream-5-0-pro-\d+$/i.test(String(model || ""));
 }
 
+// Animated GIF output is a GPT Image 2.6 capability. Keep the model gate
+// explicit so older GPT Image variants and unrelated image providers do not
+// accidentally receive GIF-only controls.
+function isGifImageModel(model) {
+  return /^gpt-image-2\.6-(?:flare|sunburst)$/i.test(String(model || ""));
+}
+
+function validateGifOptions(model, body = {}) {
+  const format = String(body.output_format || "").trim().toLowerCase();
+  const hasFrameCount = body.frame_count !== undefined;
+  const hasFrameDuration = body.frame_duration_ms !== undefined;
+  const hasGifControls = hasFrameCount || hasFrameDuration;
+  if (format !== "gif" && !hasGifControls) return;
+
+  if (!isGifImageModel(model)) {
+    const error = new Error("动画 GIF 输出需要 GPT Image 2.6 Flare 或 Sunburst");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (format !== "gif") {
+    const error = new Error("frame_count 和 frame_duration_ms 只能与 output_format=gif 一起使用");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (hasFrameCount) {
+    const frameCount = Number(body.frame_count);
+    if (!Number.isInteger(frameCount) || frameCount < 2 || frameCount > 16) {
+      const error = new Error("GIF 帧数必须是 2 到 16 之间的整数");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+  if (hasFrameDuration) {
+    const duration = Number(body.frame_duration_ms);
+    if (!Number.isInteger(duration) || duration < 20 || duration > 2000) {
+      const error = new Error("GIF 帧间隔必须是 20 到 2000 毫秒之间的整数");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+}
+
 function selectImageUpstreamRequest(provider, body = {}) {
   const model = resolveModel(provider, body.model || provider?.defaultModel || "");
   const refs = imageReferences(body);
   const basePayload = compactPayload({ ...body, providerId: undefined, model });
 
+  validateGifOptions(model, body);
+
   if (isGptImage2Model(model) && body.size !== undefined) {
-    assertGptImage2Size(body.size);
+    const gifAutoSize = isGifImageModel(model)
+      && String(body.output_format || "").trim().toLowerCase() === "gif"
+      && String(body.size).trim().toLowerCase() === "auto";
+    if (!gifAutoSize) assertGptImage2Size(body.size);
   }
 
   if (body.layer_decomposition) {
@@ -78,6 +126,8 @@ module.exports = {
   imageReferences,
   isVolcArkProvider,
   isSeedream5ProModel,
+  isGifImageModel,
+  validateGifOptions,
   isGptImage2Model,
   selectImageUpstreamRequest,
 };

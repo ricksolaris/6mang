@@ -183,13 +183,17 @@ ssh -N -L 8787:127.0.0.1:8787 用户名@远程主机
 | --- | --- | --- |
 | 147 图片 | Base URL `https://147ai.com/v1`，自己的 147 Key；模型 ID `gpt-image-2.5-flare`、`gpt-image-2.5-sunburst`，Flare 作为默认 | 图片生成、参考图编辑及复用图片编辑链路的节点；真实生成需该账号拥有对应模型权限和余额 |
 | 本地 ComfyUI | 另装 ComfyUI 和超分模型；连接本机 API，填写工作流与模型 ID，见 [专门说明](COMFYUI-SETUP.md) | 仅用于图像放大；安装完成后需要实际运行2x/4x验证；不需要云端 Key |
-| 火山 Seedream | 图片渠道「火山 Seedream」，Base URL `https://ark.cn-beijing.volces.com/api/v3`，自己的 Ark Key；当前 Pro ID `doubao-seedream-5-0-pro-260628` | Seedream 图片生成、多参考图、精确图片编辑、智能图层分离；需要该模型的实际调用权限，不会本地模拟图层结果 |
+| 火山 Seedream | 图片渠道「火山 Seedream」，Base URL `https://ark.cn-beijing.volces.com/api/v3`，自己的 Ark Key；普通生成预置 `doubao-seedream-5-5-261028`，精确编辑/图层分离保留 `doubao-seedream-5-0-pro-260628` | Seedream 5.5 普通图片生成、多参考图、透明 PNG，以及现有 Seedream 5.0 Pro 精确图片编辑和智能图层分离；已有配置不会覆盖，需在模型池追加正式 5.5 ID，实际调用需要账号权限与额度 |
 | 可灵 CLI | 在运行画布的同一电脑安装 `npm install -g @klingai/cli-cn`，再于「API 设置 → 可灵 CLI」点击登录完成 OAuth | 可用模型和参数来自当前账号 CLI 能力；不填 Base URL/Key。消耗可灵账号额度，不扣画布积分 |
 | CPRT 视频 | 视频渠道新增子类，Base URL `https://ai-api.cprt.xyz/v1`，自己的 CPRT Key，按当前渠道提供的模型 ID 配置 | 异步视频、首尾帧和多模态参考；受具体模型限制。本地参考素材需要可下载的公网 URL，使用内置上传路径时需自己配置 `.env` 中的 `COS_*` |
 
 可灵 CLI 属于可选工具安装，不是画布 npm 依赖。默认尝试发现全局安装；非标准路径可在 `.env` 设置 `KLING_CLI_JS` 为实际的 `@klingai/cli-cn/dist/cli.js` 绝对路径。OAuth 需要用户本人在浏览器授权，凭据由 CLI 管理在本机 `~/.kling/.credentials`，不要复制给 Codex 或社群。
 
 **更新源码不会覆盖你已经保存的 147 模型池。** 老用户在「API 设置 → 图片」选中现有 147 渠道，保留 Base URL 和 Key，把模型池中的旧 `gpt-image-2` 替换为上述两个新 ID，并将默认项设为 Flare 或 Sunburst 后保存。只有当这个 147 渠道已移除旧 ID 并配置新模型时，旧节点才会自动跟随新默认模型；其他渠道和仍明确保留的旧 ID 不会被强制替换。新增模型预设只保证全新配置能看到它们。
+
+147 模型池还预置 `gpt-image-2.6-flare` 和 `gpt-image-2.6-sunburst`，已有安装可在同一图片渠道追加这两个 ID，无需删除 2.5 或更改默认模型与 Key。画布复用现有 GPT Image 尺寸、编辑和超时处理；实际上游参数支持仍需按渠道响应确认。
+
+当前图片生成节点在选择 2.6 后可选择 GIF 输出，并设置 2–16 帧、20–2000 毫秒帧间隔。画布会让上游按帧数自动选择符合像素预算的帧尺寸，保留 GIF 的 `image/gif` MIME，使用图片节点预览、下载和历史归档；上游渠道必须支持 `output_format=gif` 及对应帧参数。测试只验证请求契约，不代表已用真实账号提交付费任务。
 
 模型接口可用性以你所选渠道的账号权限和实际响应为准；安装成功、节点可见、状态里 Key 已配置都不等于付费生成已经验收。画布积分也不是上游人民币价格。
 

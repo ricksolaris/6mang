@@ -10,6 +10,7 @@ const materialTransfer = require("../public/material-transfer");
 const productBackground = require("../public/product-background");
 const source = fs.readFileSync(require.resolve("../public/app.js"), "utf8");
 const PRO_MODEL = "doubao-seedream-5-0-pro-260628";
+const SEEDREAM_55_MODEL = "doubao-seedream-5-5-261028";
 const GPT_MODELS = ["gpt-image-2", ...models.MODELS.map(({ id }) => id)];
 const NODE_TYPES = ["materialTransferConfig", "productBackgroundConfig"];
 
@@ -144,6 +145,27 @@ test("Seedream Pro 按选定档位匹配参考比例，2K 不再被较早的 1K 
       }
     }
   }
+});
+
+test("Seedream 5.5 参考图节点保留1K/1.5K/2K档位、比例与官方请求参数", async () => {
+  for (const type of NODE_TYPES) {
+    for (const [tier, expected] of [["1K", "864x1152"], ["1.5K", "1344x1792"], ["2K", "1776x2368"]]) {
+      const h = harness({ type, model: SEEDREAM_55_MODEL, data: { outputFormat: "png", promptOptimization: "fast" } });
+      h.set("sizeTier", tier);
+      const markup = h.app.renderReferenceImageSizeControl(h.config);
+      assert.match(markup, new RegExp(`value="${tier.replace(".", "\\.")}" selected`));
+      assert.match(markup, /value="4K" disabled/);
+      await h.run();
+      assert.deepEqual(h.messages, []);
+      assert.equal(h.requests[0].size, expected);
+      assert.equal(h.requests[0].background, "auto");
+      assert.equal(h.requests[0].output_format, "png");
+      assert.equal(Object.hasOwn(h.requests[0], "optimize_prompt_options"), false);
+      assert.equal(Object.hasOwn(h.requests[0], "sequential_image_generation"), false);
+    }
+  }
+  const { app } = harness();
+  assert.equal(app.referenceImageSizeTier(SEEDREAM_55_MODEL, { size: "1792x1344" }), "1.5K");
 });
 
 test("旧节点从已有尺寸恢复档位，空数据默认 2K，并处理不兼容的已存档位", () => {

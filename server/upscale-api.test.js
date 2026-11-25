@@ -18,10 +18,11 @@ const UPSCALE_MODEL = {
   maxPixels: 12_000_000,
 };
 
-function createHarness({ adapter = "http", providerOverrides = {}, upstream } = {}) {
+function createHarness({ adapter = "http", providerOverrides = {}, upstream, WebSocketImpl, env = {} } = {}) {
   const requests = [];
   const transactions = [];
   const usage = [];
+  const stops = [];
   let balance = 100;
   let handler;
   const provider = {
@@ -75,6 +76,7 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream } = 
       createComfyUiManager: () => ({
         ensureReady: async () => ({ ready: true, started: false, reused: true }),
         status: async () => ({ ready: true, managed: false, starting: false }),
+        stop: (item) => { stops.push(item.baseUrl); return true; },
       }),
     },
     "../public/gpt-image-models": require("../public/gpt-image-models"),
@@ -105,7 +107,7 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream } = 
     },
     __dirname,
     __filename: serverPath,
-    process: { env: { HUOBAO_LOCAL_MODE: "false" } },
+    process: { env: { HUOBAO_LOCAL_MODE: "false", ...env } },
     console: { log() {}, error() {} },
     Buffer,
     URL,
@@ -115,6 +117,7 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream } = 
     Response,
     fetch: fetchStub,
     setTimeout,
+    ...(WebSocketImpl ? { WebSocket: WebSocketImpl } : {}),
   }, { filename: serverPath });
   assert.equal(typeof handler, "function");
 
@@ -122,23 +125,57 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream } = 
     requests,
     transactions,
     usage,
+    stops,
     get balance() { return balance; },
-    async upscale(body) {
-      const request = Readable.from([Buffer.from(JSON.stringify(body))]);
-      request.method = "POST";
-      request.url = "/api/images/upscale";
-      request.headers = { host: "unit.test", cookie: "huobao_session=test-session" };
+    async request(method, url, payload, headers = {}) {
+      const request = Readable.from(payload === undefined ? [] : [Buffer.from(JSON.stringify(payload))]);
+      request.method = method;
+      request.url = url;
+      request.headers = { host: "127.0.0.1:8787", cookie: "huobao_session=test-session", ...headers };
       let result;
       const response = {
-        writeHead(status, headers) { this.status = status; this.headers = headers; },
+        writeHead(status, responseHeaders) { this.status = status; this.headers = responseHeaders; },
         end(bodyText) { result = { status: this.status, body: JSON.parse(bodyText) }; },
       };
       await handler(request, response);
       assert.ok(result, "The API must finish the response");
       return result;
     },
+    upscale(payload) {
+      return this.request("POST", "/api/images/upscale", payload);
+    },
+    job(id, query = "") {
+      return this.request("GET", `/api/images/upscale/jobs/${id}${query}`);
+    },
+    cancel(id, payload = {}) {
+      return this.request("POST", `/api/images/upscale/jobs/${id}/cancel`, payload);
+    },
+    async settled(id, query = "", attempts = 200) {
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const { status, body: view } = await this.job(id, query);
+        assert.equal(status, 200);
+        if (view.job.status !== "running") return view.job;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error("Job did not settle");
+    },
   };
 }
+
+function comfyRoutes(routes = {}) {
+  return async (url, options = {}) => {
+    const route = new URL(url).pathname;
+    if (routes[route]) return routes[route](options, url);
+    if (route === "/upload/image") return { ok: true, status: 200, text: '{"name":"uploaded.png"}' };
+    if (route === "/prompt") return { ok: true, status: 200, text: '{"prompt_id":"p1"}' };
+    if (route === "/queue") return { ok: true, status: 200, text: '{"queue_running":[],"queue_pending":[]}' };
+    if (/^\/api\/jobs\/[^/]+\/cancel$/.test(route)) return { ok: false, status: 404, text: "Not found" };
+    if (route === "/view") return { ok: true, status: 200, body: OUTPUT, headers: { "content-type": "image/png" } };
+    throw new Error(`unexpected Comfy route ${route}`);
+  };
+}
+
+const FINISHED_HISTORY = JSON.stringify({ p1: { outputs: { "2": { images: [{ filename: "result.png", subfolder: "", type: "output" }] } }, status: { completed: true } } });
 
 function body(overrides = {}) {
   return {
@@ -263,10 +300,17 @@ test("ComfyUI adapter uploads, submits, polls, and returns a local result withou
       throw new Error(`unexpected Comfy route ${route}`);
     },
   });
-  const result = await harness.upscale(body({ scale: 4, targetWidth: 4096, targetHeight: 2730 }));
+  const created = await harness.upscale(body({ scale: 4, targetWidth: 4096, targetHeight: 2730 }));
+  assert.equal(created.status, 202);
+  const job = await harness.settled(created.body.job.id);
+  assert.equal(job.status, "done");
+  const result = await harness.request("GET", `/api/images/upscale/jobs/${job.id}/result`);
   assert.equal(result.status, 200);
   assert.equal(result.body.data[0].mime, "image/png");
   assert.equal(Buffer.from(result.body.data[0].b64_json, "base64").toString(), OUTPUT.toString());
+  // A refresh during delivery can still read the file back from ComfyUI.
+  const again = await harness.request("GET", `/api/images/upscale/jobs/${job.id}/result`);
+  assert.equal(Buffer.from(again.body.data[0].b64_json, "base64").toString(), OUTPUT.toString());
   assert.equal(promptPayload.prompt["1"].inputs.image, "uploaded.png");
   assert.equal(promptPayload.prompt["2"].inputs.scale, "4");
   assert.equal(promptPayload.prompt["2"].inputs.width, "4096");
@@ -298,10 +342,11 @@ test("ComfyUI prompt validation returns useful structured error details", async 
       node_errors: { "2": { errors: [{ message: "Model does not exist" }] } },
     }) };
   } });
-  const result = await harness.upscale(body());
-  assert.equal(result.status, 400);
-  assert.match(result.body.error, /Prompt outputs failed validation.*Model does not exist/);
-  assert.doesNotMatch(result.body.error, /\[object Object\]/);
+  const created = await harness.upscale(body());
+  const job = await harness.settled(created.body.job.id);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /Prompt outputs failed validation.*Model does not exist/);
+  assert.doesNotMatch(job.error, /\[object Object\]/);
 });
 
 test("ComfyUI execution failure takes precedence over partial image outputs", async () => {
@@ -315,9 +360,10 @@ test("ComfyUI execution failure takes precedence over partial image outputs", as
       outputs: { preview: { images: [{ filename: "partial.png" }] } },
     } }) };
   } });
-  const result = await harness.upscale(body());
-  assert.equal(result.status, 502);
-  assert.match(result.body.error, /无法解码输入图片/);
+  const created = await harness.upscale(body());
+  const job = await harness.settled(created.body.job.id);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /无法解码输入图片/);
   assert.equal(harness.usage[0].status.startsWith("error:"), true);
 });
 
@@ -329,7 +375,286 @@ test("ComfyUI interrupted jobs fail promptly instead of polling until timeout", 
       status: { completed: false, messages: [["execution_interrupted", {}]] },
     } }) };
   } });
-  const result = await harness.upscale(body());
-  assert.equal(result.status, 502);
-  assert.match(result.body.error, /任务被中断/);
+  const created = await harness.upscale(body());
+  const job = await harness.settled(created.body.job.id);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /任务被中断/);
+});
+
+test("ComfyUI submission returns immediately and reports queue, stage and real progress", async () => {
+  let finish;
+  const finished = new Promise((resolve) => { finish = resolve; });
+  let socket;
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url; this.listeners = {}; socket = this;
+      setTimeout(() => this.emit("open", {}), 0);
+    }
+    addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+    emit(type, event) { for (const listener of this.listeners[type] || []) listener(event); }
+    send(type, data) { this.emit("message", { data: JSON.stringify({ type, data }) }); }
+    close() { this.closed = true; }
+  }
+  let promptPayload;
+  const harness = createHarness({
+    adapter: "comfyui",
+    WebSocketImpl: FakeWebSocket,
+    providerOverrides: { workflow: {
+      "1": { class_type: "LoadImage", inputs: { image: "__IMAGE_FILENAME__" } },
+      "2": { class_type: "UpscaleModelLoader", inputs: { model_name: "__MODEL__" } },
+      "3": { class_type: "ImageUpscaleWithModel", inputs: {} },
+      "5": { class_type: "SaveImage", inputs: {} },
+    } },
+    upstream: comfyRoutes({
+      "/prompt": (options) => { promptPayload = JSON.parse(options.body); return { ok: true, status: 200, text: '{"prompt_id":"p1"}' }; },
+      "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: [[1, "other"]], queue_pending: [[3, "later"], [2, "p1"]] }) }),
+      "/history/p1": async () => ({ ok: true, status: 200, text: await Promise.race([finished, Promise.resolve("{}")]) }),
+    }),
+  });
+  const created = await harness.upscale(body());
+  assert.equal(created.status, 202);
+  assert.equal(created.body.job.status, "running");
+  assert.equal(JSON.stringify(created.body).includes("test-upscale-key"), false);
+
+  const view = async (predicate) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { body: current } = await harness.job(created.body.job.id);
+      if (predicate(current.job)) return current.job;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("Expected job state was not reached");
+  };
+  const queued = await view((job) => job.queuePosition === 1);
+  assert.equal(queued.stage, "queued");
+  assert.equal(queued.promptId, "p1");
+  assert.match(socket.url, /^ws:\/\/127\.0\.0\.1:8188\/ws\?clientId=6mang-upscale-/);
+  assert.ok(socket.url.endsWith(promptPayload.client_id));
+
+  socket.send("executing", { node: "2", prompt_id: "p1" });
+  assert.equal((await harness.job(queued.id)).body.job.stage, "loading_model");
+  socket.send("progress", { value: 3, max: 12, prompt_id: "p1" });
+  socket.send("progress", { value: 9, max: 12, prompt_id: "someone-else" });
+  const running = (await harness.job(queued.id)).body.job;
+  assert.equal(running.stage, "upscaling");
+  assert.deepEqual({ ...running.progress }, { value: 3, max: 12 });
+  socket.send("executing", { node: "5", prompt_id: "p1" });
+  assert.equal((await harness.job(queued.id)).body.job.stage, "saving");
+
+  finish(FINISHED_HISTORY);
+  assert.equal((await harness.settled(queued.id)).status, "done");
+  assert.equal(socket.closed, true);
+});
+
+test("cancel removes a queued prompt without interrupting other ComfyUI work", async () => {
+  const calls = [];
+  let removed = false;
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/queue": (options) => {
+      if (options.method === "POST") { removed = true; calls.push(["queue", JSON.parse(options.body)]); return { ok: true, status: 200, text: "{}" }; }
+      return { ok: true, status: 200, text: JSON.stringify({ queue_running: [[1, "other"]], queue_pending: removed ? [] : [[2, "p1"]] }) };
+    },
+    "/interrupt": (options) => { calls.push(["interrupt", options.body]); return { ok: true, status: 200, text: "" }; },
+    "/history/p1": () => ({ ok: true, status: 200, text: "{}" }),
+  }) });
+  const created = await harness.upscale(body());
+  const id = created.body.job.id;
+  for (let attempt = 0; attempt < 200 && !(await harness.job(id)).body.job.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await harness.cancel(id)).status, 200);
+  const job = await harness.settled(id);
+  assert.equal(job.status, "canceled");
+  assert.equal(job.error, "");
+  assert.deepEqual(calls.map(([name]) => name), ["queue"]);
+  assert.deepEqual(calls[0][1], { delete: ["p1"] });
+  assert.equal(harness.usage.at(-1).status, "canceled");
+  assert.equal((await harness.request("GET", `/api/images/upscale/jobs/${id}/result`)).status, 409);
+});
+
+test("cancel uses the targeted ComfyUI job API instead of the global interrupt endpoint", async () => {
+  let canceled = false;
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: [[1, "p1"]], queue_pending: [] }) }),
+    "/api/jobs/p1/cancel": () => { canceled = true; return { ok: true, status: 200, text: '{"cancelled":true}' }; },
+    "/interrupt": () => { throw new Error("Global interruption must never be called"); },
+    "/history/p1": () => ({ ok: true, status: 200, text: "{}" }),
+  }) });
+  const created = await harness.upscale(body());
+  const id = created.body.job.id;
+  for (let attempt = 0; attempt < 200 && !(await harness.job(id)).body.job.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  await harness.cancel(id);
+  assert.equal(canceled, true);
+  const job = await harness.settled(id);
+  assert.equal(job.status, "canceled");
+  assert.equal(job.error, "");
+});
+
+test("old ComfyUI cancels a running job by discarding its eventual result without interrupting other work", async () => {
+  let finished = false;
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: [[1, "p1"]], queue_pending: [[2, "other"]] }) }),
+    "/interrupt": () => { throw new Error("Legacy global interruption must never be called"); },
+    "/history/p1": () => ({ ok: true, status: 200, text: finished ? FINISHED_HISTORY : "{}" }),
+    "/view": () => { throw new Error("A canceled result must not be downloaded"); },
+  }) });
+  const created = await harness.upscale(body());
+  const id = created.body.job.id;
+  for (let attempt = 0; attempt < 200 && !(await harness.job(id)).body.job.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const cancellation = await harness.cancel(id);
+  assert.equal(cancellation.status, 200);
+  assert.equal(cancellation.body.job.cancelWaiting, true);
+  assert.equal(cancellation.body.job.status, "running");
+  finished = true;
+  assert.equal((await harness.settled(id)).status, "canceled");
+  assert.equal(harness.requests.some((request) => new URL(request.url).pathname === "/interrupt"), false);
+});
+
+test("a prompt that starts during queue deletion is allowed to finish before discarding the result", async () => {
+  let started = false, finished = false;
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/queue": (options) => {
+      if (options.method === "POST") { started = true; return { ok: true, status: 200, text: "{}" }; }
+      return { ok: true, status: 200, text: JSON.stringify({ queue_running: started ? [[1, "p1"]] : [], queue_pending: started ? [] : [[1, "p1"]] }) };
+    },
+    "/history/p1": () => ({ ok: true, status: 200, text: finished ? FINISHED_HISTORY : "{}" }),
+  }) });
+  const created = await harness.upscale(body());
+  const id = created.body.job.id;
+  for (let attempt = 0; attempt < 200 && !(await harness.job(id)).body.job.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const cancellation = await harness.cancel(id);
+  assert.equal(cancellation.body.job.status, "running");
+  assert.equal(cancellation.body.job.cancelWaiting, true);
+  finished = true;
+  assert.equal((await harness.settled(id)).status, "canceled");
+});
+
+test("a failed cancellation can be retried without losing the running job", async () => {
+  let attempts = 0;
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/api/jobs/p1/cancel": () => ++attempts === 1
+      ? { ok: false, status: 503, text: "temporarily unavailable" }
+      : { ok: true, status: 200, text: '{"cancelled":true}' },
+    "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: [[1, "p1"]], queue_pending: [] }) }),
+    "/history/p1": () => ({ ok: true, status: 200, text: "{}" }),
+  }) });
+  const created = await harness.upscale(body());
+  const id = created.body.job.id;
+  for (let attempt = 0; attempt < 200 && !(await harness.job(id)).body.job.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await harness.cancel(id)).status, 503);
+  assert.equal((await harness.job(id)).body.job.status, "running");
+  assert.equal((await harness.cancel(id)).status, 200);
+  assert.equal(attempts, 2);
+  assert.equal((await harness.settled(id)).status, "canceled");
+});
+
+test("a cancellation failure during prompt submission keeps tracking the computation until it ends", async () => {
+  let releasePrompt, finish = false;
+  const pendingPrompt = new Promise((resolve) => { releasePrompt = resolve; });
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/prompt": async () => { await pendingPrompt; return { ok: true, status: 200, text: '{"prompt_id":"p1"}' }; },
+    "/api/jobs/p1/cancel": () => ({ ok: false, status: 503, text: "temporarily unavailable" }),
+    "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: [[1, "p1"]], queue_pending: [] }) }),
+    "/history/p1": () => ({ ok: true, status: 200, text: finish ? FINISHED_HISTORY : "{}" }),
+  }) });
+  const created = await harness.upscale(body());
+  const id = created.body.job.id;
+  assert.equal((await harness.cancel(id)).status, 200);
+  releasePrompt();
+  for (let attempt = 0; attempt < 200 && !(await harness.job(id)).body.job.cancelWaiting; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const waiting = (await harness.job(id)).body.job;
+  assert.equal(waiting.status, "running");
+  assert.equal(waiting.cancelWaiting, true);
+  finish = true;
+  assert.equal((await harness.settled(id)).status, "canceled");
+});
+
+test("keepAlive=false waits for all canvas jobs on the same instance before stopping ComfyUI", async () => {
+  let promptCount = 0, finishFirst = false, finishSecond = false;
+  const harness = createHarness({ adapter: "comfyui", providerOverrides: { keepAlive: false }, upstream: comfyRoutes({
+    "/prompt": () => ({ ok: true, status: 200, text: JSON.stringify({ prompt_id: `p${++promptCount}` }) }),
+    "/history/p1": () => ({ ok: true, status: 200, text: finishFirst ? FINISHED_HISTORY : "{}" }),
+    "/history/p2": () => ({ ok: true, status: 200, text: finishSecond ? FINISHED_HISTORY.replaceAll("p1", "p2") : "{}" }),
+    "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: !finishFirst ? [[1, "p1"]] : !finishSecond ? [[2, "p2"]] : [], queue_pending: !finishFirst ? [[2, "p2"]] : [] }) }),
+  }) });
+  const first = await harness.upscale(body());
+  const second = await harness.upscale(body());
+  for (let attempt = 0; attempt < 200 && promptCount < 2; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+  finishFirst = true;
+  assert.equal((await harness.settled(first.body.job.id)).status, "done");
+  assert.deepEqual(harness.stops, []);
+  finishSecond = true;
+  assert.equal((await harness.settled(second.body.job.id)).status, "done");
+  assert.equal(harness.stops.length, 1);
+});
+
+test("keepAlive=false leaves external ComfyUI work running after the canvas job finishes", async () => {
+  const harness = createHarness({ adapter: "comfyui", providerOverrides: { keepAlive: false }, upstream: comfyRoutes({
+    "/history/p1": () => ({ ok: true, status: 200, text: FINISHED_HISTORY }),
+    "/queue": () => ({ ok: true, status: 200, text: JSON.stringify({ queue_running: [[2, "external"]], queue_pending: [] }) }),
+  }) });
+  const created = await harness.upscale(body());
+  assert.equal((await harness.settled(created.body.job.id)).status, "done");
+  assert.deepEqual(harness.stops, []);
+});
+
+test("a job unknown after a canvas restart resumes from its prompt id", async () => {
+  const uploads = [];
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/upload/image": () => { uploads.push(1); return { ok: true, status: 200, text: "{}" }; },
+    "/prompt": () => { throw new Error("A resume must never submit a second prompt"); },
+    "/history/p1": () => ({ ok: true, status: 200, text: FINISHED_HISTORY }),
+  }) });
+  assert.equal((await harness.job("lostjob")).status, 404);
+  assert.equal((await harness.job("lostjob", "?providerId=test&promptId=bad%2Fid")).status, 404);
+  const query = "?providerId=test&promptId=p1";
+  const job = await harness.settled("lostjob", query);
+  assert.equal(job.status, "done");
+  assert.equal((await harness.request("GET", "/api/images/upscale/jobs/lostjob/result")).status, 200);
+  assert.deepEqual(uploads, []);
+});
+
+test("a ComfyUI restart that forgot the prompt fails instead of waiting for the timeout", async () => {
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({
+    "/history/gone": () => ({ ok: true, status: 200, text: "{}" }),
+  }) });
+  const job = await harness.settled("forgotten", "?providerId=test&promptId=gone", 600);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /找不到这个任务/);
+});
+
+test("requests from other sites and foreign Host headers cannot reach the local API", async () => {
+  const harness = createHarness({ adapter: "comfyui", upstream: comfyRoutes({ "/history/p1": () => ({ ok: true, status: 200, text: FINISHED_HISTORY }) }) });
+  const route = "/api/images/upscale";
+  for (const headers of [
+    { origin: "https://evil.example" },
+    { origin: "null" },
+    { origin: "http://127.0.0.1:9999" },
+    { "sec-fetch-site": "cross-site" },
+    { "sec-fetch-site": "same-site" },
+    { host: "attacker.example" },
+    { host: "attacker.example:8787", origin: "http://attacker.example:8787" },
+  ]) {
+    const result = await harness.request("POST", route, body(), headers);
+    assert.equal(result.status, 403, JSON.stringify(headers));
+  }
+  assert.equal(harness.requests.length, 0);
+  assert.equal((await harness.request("GET", "/api/images/upscale/jobs/x", undefined, { origin: "https://evil.example" })).status, 403);
+
+  const textPlain = await harness.request("POST", route, body(), { "content-type": "text/plain" });
+  assert.equal(textPlain.status, 415);
+  assert.equal(harness.requests.length, 0);
+
+  for (const headers of [
+    { origin: "http://127.0.0.1:8787", "sec-fetch-site": "same-origin", "content-type": "application/json" },
+    { host: "localhost:8787", origin: "http://localhost:8787" },
+    {},
+  ]) {
+    const allowed = await harness.request("POST", route, body(), headers);
+    assert.equal(allowed.status, 202, JSON.stringify(headers));
+  }
+});
+
+test("HUOBAO_ALLOWED_HOSTS admits a configured name and nothing else", async () => {
+  const harness = createHarness({ env: { HUOBAO_ALLOWED_HOSTS: "canvas.local, studio.local" } });
+  const headers = { host: "canvas.local:8787", origin: "http://canvas.local:8787" };
+  assert.equal((await harness.request("POST", "/api/images/upscale", body(), headers)).status, 200);
+  assert.equal((await harness.request("POST", "/api/images/upscale", body(), { host: "other.local:8787" })).status, 403);
 });

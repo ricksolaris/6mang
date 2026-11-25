@@ -5,10 +5,11 @@ const path = require("node:path");
 
 const serverSource = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
 
-test("direct Volcengine image provider targets Ark with Seedream 5.0 Pro", () => {
+test("direct Volcengine image provider targets Ark with Seedream 5.5", () => {
   assert.match(serverSource, /volc: \{[\s\S]*label: "火山 Seedream"/);
   assert.match(serverSource, /baseUrl: "https:\/\/ark\.cn-beijing\.volces\.com\/api\/v3"/);
-  assert.match(serverSource, /defaultModel: "doubao-seedream-5-0-pro-260628"/);
+  assert.match(serverSource, /defaultModel: "doubao-seedream-5-5-261028"/);
+  assert.match(serverSource, /id: "doubao-seedream-5-0-pro-260628"/);
 });
 
 test("direct Volcengine image provider inherits the local Ark credential server-side", () => {

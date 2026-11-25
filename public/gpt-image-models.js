@@ -11,6 +11,8 @@
   const MODELS = [
     { id: DEFAULT_MODEL, label: "GPT Image 2.5 Flare" },
     { id: "gpt-image-2.5-sunburst", label: "GPT Image 2.5 Sunburst" },
+    { id: "gpt-image-2.6-flare", label: "GPT Image 2.6 Flare" },
+    { id: "gpt-image-2.6-sunburst", label: "GPT Image 2.6 Sunburst" },
   ];
 
   function isModel(model) {

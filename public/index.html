@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="./director3d.css" />
     <link rel="stylesheet" href="./video-replica.css" />
     <link rel="stylesheet" href="./canvas-cases.css" />
+    <link rel="stylesheet" href="./pose-gallery.css" />
   </head>
   <body>
     <section class="project-home" id="projectHome" aria-label="项目管理">
@@ -43,6 +44,7 @@
           </button>
           <button class="ghost-button director-launch" data-action="add-director3d" title="布置场景、保存机位、预览运镜">3D 导演台</button>
           <button class="ghost-button" data-action="canvas-cases">创作案例</button>
+          <button class="ghost-button" data-action="pose-gallery" title="浏览姿态库，添加姿态参考图">姿态参考</button>
         </div>
         <div class="header-center">
           <span class="status-dot"></span>
@@ -68,7 +70,7 @@
       </header>
 
       <main class="canvas-area">
-        <div class="viewport" id="viewport" aria-label="AI 工作流无限画布">
+        <div class="viewport" id="viewport" tabindex="-1" aria-label="AI 工作流无限画布">
           <div class="grid-layer" id="grid"></div>
           <svg class="edge-layer" id="edgeLayer" aria-hidden="true"></svg>
           <div class="canvas-world" id="world"></div>
@@ -107,6 +109,7 @@
         </aside>
 
         <div class="node-menu" id="nodeMenu" hidden>
+          <button data-action="pose-gallery"><span class="node-menu-icon purple"></span>姿态参考库</button>
           <button data-action="canvas-cases"><span class="node-menu-icon green"></span>创作案例 · 六种流程</button>
           <button data-action="export-canvas-media"><span class="node-menu-icon blue"></span>批量导出素材</button>
           <button data-action="add-text"><span class="node-menu-icon blue"></span>文本节点</button>
@@ -182,6 +185,7 @@
     <script src="./video-replica.js"></script>
     <script src="./canvas-cases.js"></script>
     <script src="./canvas-cases-ui.js"></script>
+    <script src="./pose-gallery.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

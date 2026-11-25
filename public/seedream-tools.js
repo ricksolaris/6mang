@@ -41,6 +41,35 @@
     ["4704x2016", "7:3 · 4704×2016 · 超宽"],
   ];
 
+  // Official Ark image-generation presets, checked on 2026-11-25:
+  // https://ai.byteplus.com/ark/region%3Aap-southeast-1/docs/image-generation-api
+  const SEEDREAM_55_IMAGE_SIZES = [
+    ["1024x1024", "1:1 · 1024×1024 · 1K"],
+    ["1152x864", "4:3 · 1152×864 · 1K"],
+    ["864x1152", "3:4 · 864×1152 · 1K"],
+    ["1424x800", "16:9 · 1424×800 · 1K"],
+    ["800x1424", "9:16 · 800×1424 · 1K"],
+    ["1248x832", "3:2 · 1248×832 · 1K"],
+    ["832x1248", "2:3 · 832×1248 · 1K"],
+    ["1568x672", "21:9 · 1568×672 · 1K"],
+    ["1536x1536", "1:1 · 1536×1536 · 1.5K"],
+    ["1792x1344", "4:3 · 1792×1344 · 1.5K"],
+    ["1344x1792", "3:4 · 1344×1792 · 1.5K"],
+    ["2048x1152", "16:9 · 2048×1152 · 1.5K"],
+    ["1152x2048", "9:16 · 1152×2048 · 1.5K"],
+    ["1872x1248", "3:2 · 1872×1248 · 1.5K"],
+    ["1248x1872", "2:3 · 1248×1872 · 1.5K"],
+    ["2352x1008", "21:9 · 2352×1008 · 1.5K"],
+    ["2048x2048", "1:1 · 2048×2048 · 2K"],
+    ["2368x1776", "4:3 · 2368×1776 · 2K"],
+    ["1776x2368", "3:4 · 1776×2368 · 2K"],
+    ["2816x1584", "16:9 · 2816×1584 · 2K"],
+    ["1584x2816", "9:16 · 1584×2816 · 2K"],
+    ["2496x1664", "3:2 · 2496×1664 · 2K"],
+    ["1664x2496", "2:3 · 1664×2496 · 2K"],
+    ["3136x1344", "21:9 · 3136×1344 · 2K"],
+  ];
+
   function normalizeModel(model) {
     return String(model || "").trim().toLowerCase();
   }
@@ -49,15 +78,20 @@
     return /^doubao-seedream-5-0-pro-\d+$/.test(normalizeModel(model));
   }
 
+  function isSeedream55Model(model) {
+    return /^(?:doubao-|dola-)?seedream-5[-.]5(?:-\d+)?$/.test(normalizeModel(model));
+  }
+
   function isLiteModel(model) {
     return /^doubao-seedream-5-0-(?:lite-)?\d+$/.test(normalizeModel(model));
   }
 
   function isSeedream5Model(model) {
-    return isProModel(model) || isLiteModel(model);
+    return isProModel(model) || isLiteModel(model) || isSeedream55Model(model);
   }
 
   function imageSizeOptions(model) {
+    if (isSeedream55Model(model)) return SEEDREAM_55_IMAGE_SIZES.map((pair) => [...pair]);
     if (isProModel(model)) return PRO_IMAGE_SIZES.map((pair) => [...pair]);
     if (isLiteModel(model)) return LITE_IMAGE_SIZES.map((pair) => [...pair]);
     return null;
@@ -65,6 +99,15 @@
 
   function buildGenerationOptions(model, options = {}) {
     const size = String(options.size || "");
+    if (isSeedream55Model(model)) {
+      const background = ["auto", "opaque", "transparent"].includes(options.background) ? options.background : "auto";
+      return {
+        size,
+        output_format: background !== "transparent" && options.outputFormat === "jpeg" ? "jpeg" : "png",
+        background,
+        watermark: false,
+      };
+    }
     if (isProModel(model)) {
       return {
         size,
@@ -398,7 +441,9 @@
   return {
     PRO_IMAGE_SIZES,
     LITE_IMAGE_SIZES,
+    SEEDREAM_55_IMAGE_SIZES,
     isProModel,
+    isSeedream55Model,
     isLiteModel,
     isSeedream5Model,
     imageSizeOptions,

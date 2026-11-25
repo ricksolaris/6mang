@@ -78,7 +78,7 @@ function createHarness({ providerOverrides = {}, upstream } = {}) {
       const req = Readable.from([Buffer.from(JSON.stringify(body))]);
       req.method = "POST";
       req.url = "/api/video/create";
-      req.headers = { host: "unit.test", ...(authenticated ? { cookie: "huobao_session=test-session" } : {}) };
+      req.headers = { host: "127.0.0.1:8787", ...(authenticated ? { cookie: "huobao_session=test-session" } : {}) };
       let result;
       const res = {
         writeHead(status) { this.status = status; },

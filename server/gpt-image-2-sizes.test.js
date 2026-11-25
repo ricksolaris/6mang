@@ -80,3 +80,18 @@ test("image routing validates GPT Image 2 before forwarding but leaves other mod
   assert.doesNotThrow(() => selectImageUpstreamRequest(provider, { model: "gpt-image-2" }));
   assert.doesNotThrow(() => selectImageUpstreamRequest(provider, { model: "other-image-model", size: "4000x2000" }));
 });
+
+test("GIF requests may use auto size while static image requests still require dimensions", () => {
+  const provider = { baseUrl: "https://147ai.com/v1", defaultModel: "gpt-image-2.6-flare" };
+  assert.doesNotThrow(() => selectImageUpstreamRequest(provider, {
+    model: "gpt-image-2.6-flare",
+    size: "auto",
+    output_format: "gif",
+    frame_count: 9,
+    frame_duration_ms: 200,
+  }));
+  assert.throws(
+    () => selectImageUpstreamRequest(provider, { model: "gpt-image-2.6-flare", size: "auto", output_format: "png" }),
+    /尺寸无效/,
+  );
+});

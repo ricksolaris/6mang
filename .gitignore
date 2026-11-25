@@ -18,3 +18,12 @@ huobao-canvas-screenshot.png
 huobao-canvas-prototype-share.zip
 share-package/
 .superpowers/
+
+# 换装工作室本机数据
+apps/outfit-studio/settings.json
+apps/outfit-studio/.app-profile/
+
+# Marketing studio local credentials and desktop profile
+apps/marketing-studio/settings.json
+apps/marketing-studio/.app-profile/
+/6mang-BrandStudio.exe

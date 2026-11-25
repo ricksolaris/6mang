@@ -12,10 +12,12 @@ function findChrome() {
     "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p && fs.existsSync(p));
 }
 
-async function checkCanvas() {
+async function checkCanvas({ additionalCheck } = {}) {
   const chrome = findChrome();
   if (!chrome) return null;
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "6mang-canvas-perf-"));
+  const profileRoot = process.env.CANVAS_TEST_PROFILE_ROOT || os.tmpdir();
+  fs.mkdirSync(profileRoot, { recursive: true });
+  const profile = fs.mkdtempSync(path.join(profileRoot, "6mang-canvas-perf-"));
   const root = path.resolve(__dirname, "../public");
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, "http://localhost").pathname;
@@ -77,6 +79,16 @@ async function checkCanvas() {
     }
     await new Promise((r) => setTimeout(r, 300));
     const result = await evaluate(`(${browserCheck.toString()})()`);
+    // Exercise the browser's real Ctrl+C/Ctrl+V path, including native clipboard events.
+    const beforePaste = await evaluate("state.nodes.length");
+    for (const [key, code, virtualKey] of [["c", "KeyC", 67], ["v", "KeyV", 86]]) {
+      await send("Input.dispatchKeyEvent", { type: "keyDown", modifiers: 2, key, code, windowsVirtualKeyCode: virtualKey });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: 2, key, code, windowsVirtualKeyCode: virtualKey });
+    }
+    result.checks.nativeKeyboardClipboard = await evaluate(`state.nodes.length === ${beforePaste + 2}`);
+    for (const check of [].concat(additionalCheck || [])) {
+      Object.assign(result.checks, await evaluate(`(${check.toString()})()`));
+    }
     if (process.env.CANVAS_PERF_SCREENSHOT) {
       const shot = await send("Page.captureScreenshot", { format: "png" });
       fs.writeFileSync(process.env.CANVAS_PERF_SCREENSHOT, Buffer.from(shot.data, "base64"));
@@ -232,7 +244,11 @@ async function browserCheck() {
   updateNode("perf-0-4", { url: "/__test-video.webm" }); await settle();
   const imageUrl = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="green"/></svg>');
   updateNode("perf-0-2", { url: imageUrl }); await settle();
-  const liveVideo = world.querySelector('[data-id="perf-0-4"] video'); await liveVideo.play();
+  // Metadata can update the node's ratio and render it again; wait before retaining its DOM.
+  const fixtureVideo = world.querySelector('[data-id="perf-0-4"] video');
+  if (fixtureVideo.readyState < 1) await new Promise(resolve => fixtureVideo.addEventListener("loadedmetadata", resolve, { once: true }));
+  await settle();
+  const liveVideo = world.querySelector('[data-id="perf-0-4"] video'); liveVideo.loop = true; await liveVideo.play();
   const liveImage = world.querySelector('[data-id="perf-0-2"] img'); await liveImage.decode();
   emit("pointerdown", header("perf-0-0"), 100, 200);
   emit("pointermove", viewport, 110, 210); await settle();
@@ -240,6 +256,68 @@ async function browserCheck() {
   metrics.media = { videoRetained: liveVideo === world.querySelector('[data-id="perf-0-4"] video'), playing: !liveVideo.paused, imageRetained: liveImage === world.querySelector('[data-id="perf-0-2"] img'), imageWidth: liveImage.naturalWidth };
   checks.mediaPreserved = metrics.media.videoRetained && metrics.media.playing && metrics.media.imageRetained && metrics.media.imageWidth === 32;
   liveVideo.pause();
+  // Clipboard operations must preserve a graph snapshot and remain a single undo step.
+  const textNode = createCanvasNode("text", { x: 100, y: 100 }, { content: "复制测试", nested: { values: [1, 2] } });
+  const configNode = createCanvasNode("imageConfig", { x: 450, y: 100 }, { sourceNodeId: textNode.id });
+  const outsideNode = createCanvasNode("text", { x: 100, y: 500 });
+  state.nodes = [textNode, configNode, outsideNode];
+  state.edges = [
+    { id: makeId(), source: textNode.id, target: configNode.id, type: "default", data: { slot: 1 } },
+    { id: makeId(), source: outsideNode.id, target: configNode.id, type: "default", data: {} },
+  ];
+  state.groups = [{ id: makeId(), label: "复制群组", nodeIds: [textNode.id, configNode.id] }];
+  setSelectedNodes([textNode.id, configNode.id]); render();
+  const clipboard = new DataTransfer();
+  const clipboardEvent = (type, target = document, data = clipboard) => {
+    const event = new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const originalGraph = snapshot();
+  checks.copyDoesNotMutate = clipboardEvent("copy").defaultPrevented && snapshot() === originalGraph;
+  textNode.data.nested.values.push(3);
+  clipboardEvent("paste");
+  const pasted = [...selectedNodeIds].map(getNode);
+  checks.clipboardGraph = state.nodes.length === 5 && pasted.length === 2 && pasted.every(n => ![textNode.id, configNode.id].includes(n.id))
+    && state.edges.length === 3 && state.edges[2].source === pasted[0].id && state.edges[2].target === pasted[1].id
+    && state.edges[2].data.slot === 1 && state.groups.length === 2 && same(state.groups[1].nodeIds, pasted.map(n => n.id))
+    && pasted[1].data.sourceNodeId === pasted[0].id;
+  checks.clipboardSnapshot = same(pasted[0].data.nested.values, [1, 2]) && pasted[0].position.x === 136 && pasted[0].position.y === 136;
+  clipboardEvent("paste");
+  checks.repeatedPasteOffset = getNode(selectedNodeId).position.x === 172 && state.nodes.length === 7;
+  document.querySelector('[data-action="undo"]').click();
+  checks.clipboardUndo = state.nodes.length === 5 && state.edges.length === 3 && state.groups.length === 2;
+  document.querySelector('[data-action="redo"]').click();
+  checks.clipboardRedo = state.nodes.length === 7 && state.edges.length === 4 && state.groups.length === 3;
+  const textarea = world.querySelector("textarea");
+  const untouched = snapshot();
+  checks.textClipboardUnaffected = !clipboardEvent("copy", textarea).defaultPrevented && !clipboardEvent("paste", textarea).defaultPrevented && snapshot() === untouched;
+  const foreignClipboard = new DataTransfer(); foreignClipboard.setData("text/plain", "普通文字");
+  checks.foreignClipboardUnaffected = !clipboardEvent("paste", document, foreignClipboard).defaultPrevented && snapshot() === untouched;
+  const malformedClipboard = new DataTransfer(); malformedClipboard.setData("text/plain", nodeClipboardPrefix + "invalid JSON");
+  clipboardEvent("paste", document, malformedClipboard);
+  checks.invalidClipboardSafe = snapshot() === untouched;
+  projectHome.hidden = false;
+  checks.homeClipboardUnaffected = !clipboardEvent("copy").defaultPrevented && !clipboardEvent("paste").defaultPrevented;
+  projectHome.hidden = true;
+  const persistedGraph = JSON.parse(localStorage.getItem(storageKey));
+  checks.clipboardPersisted = persistedGraph.nodes.length === 7 && persistedGraph.edges.length === 4;
+  setSelectedNodes([textNode.id]);
+  const singleClipboard = new DataTransfer();
+  clipboardEvent("copy", document, singleClipboard);
+  clipboardEvent("paste", document, singleClipboard);
+  checks.singleNodeClipboard = state.nodes.length === 8 && selectedNodeIds.size === 1 && getNode(selectedNodeId).data.content === "复制测试" && state.edges.length === 4;
+  document.querySelector('[data-action="undo"]').click();
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  checks.dialogClipboardUnaffected = !clipboardEvent("copy", dialog).defaultPrevented && !clipboardEvent("paste", dialog).defaultPrevented;
+  dialog.remove();
+  setSelectedNodes(pasted.map(n => n.id));
+  world.querySelector("textarea").focus();
+  const pastedHeader = header(pasted[0].id);
+  emit("pointerdown", pastedHeader, 100, 200);
+  emit("pointerup", viewport, 100, 200);
+  checks.clipboardFocusAfterEditing = document.activeElement === viewport;
   metrics.checks = checks;
   return metrics;
 }

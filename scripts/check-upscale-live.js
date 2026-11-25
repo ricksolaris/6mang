@@ -218,7 +218,8 @@ async function main() {
     assert.equal(report.reload.width, 192); assert.equal(report.reload.height, 128);
     assert.equal(report.reload.nodes, 3); assert.equal(report.reload.edges, 2);
     assert.deepEqual(report.pageErrors, []);
-    assert.deepEqual(report.requests.map((entry) => entry.httpStatus), [200, 200, 502, 200]);
+    // ComfyUI runs as a background job: every submission is accepted and failures surface on the node.
+    assert.deepEqual(report.requests.map((entry) => entry.httpStatus), [202, 202, 202, 202]);
     report.ok = true;
   } catch (error) {
     report.ok = false; report.error = error.message;

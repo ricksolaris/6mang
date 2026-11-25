@@ -40,9 +40,12 @@ const modelCostRules = {
     "gpt-image-2": 15,
     "gpt-image-2.5-flare": 15,
     "gpt-image-2.5-sunburst": 15,
+    "gpt-image-2.6-flare": 15,
+    "gpt-image-2.6-sunburst": 15,
     "gemini-3-pro-image-preview": 10,
     "gemini-3.1-flash-image-preview": 6,
     "gemini-nano-banana-2.1": 6,
+    "doubao-seedream-5-5-261028": 8,
     "doubao-seedream-5-0-pro-260628": 8,
     "midjourney": 15,
     "niji-journey": 15,
@@ -289,8 +292,9 @@ const DEFAULT_PROVIDERS = {
         label: "火山 Seedream",
         baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
         apiKey: "",
-        defaultModel: "doubao-seedream-5-0-pro-260628",
+        defaultModel: "doubao-seedream-5-5-261028",
         models: [
+          { id: "doubao-seedream-5-5-261028", label: "豆包 Seedream 5.5（火山引擎）" },
           { id: "doubao-seedream-5-0-pro-260628", label: "豆包 Seedream 5.0 Pro（火山引擎）" },
         ],
       },
@@ -345,8 +349,42 @@ const mimeTypes = {
   ".webp": "image/webp",
 };
 
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const WILDCARD_BIND_HOSTS = new Set(["", "0.0.0.0", "::", "[::]"]);
+const extraAllowedHosts = new Set(String(process.env.HUOBAO_ALLOWED_HOSTS || "")
+  .split(",").map((item) => item.trim().toLowerCase()).filter(Boolean));
+
+function parsedHost(value) {
+  try { return new URL(`http://${value}`); } catch { return null; }
+}
+
+// The local canvas has no login, so a page on another site must not be able to reach its API.
+function untrustedRequestReason(req) {
+  const requestHost = parsedHost(req.headers.host || "");
+  const bindHost = String(host || "").toLowerCase();
+  if (!WILDCARD_BIND_HOSTS.has(bindHost)) {
+    const name = requestHost?.hostname.toLowerCase() || "";
+    const trusted = LOOPBACK_HOSTNAMES.has(name) || extraAllowedHosts.has(name) || name === bindHost;
+    if (!trusted) return "请求的 Host 不在允许范围内；通过其他域名访问时请配置 HUOBAO_ALLOWED_HOSTS";
+  }
+  if (!String(req.url || "").startsWith("/api/")) return "";
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    let originHost = "";
+    try { originHost = new URL(origin).host.toLowerCase(); } catch {}
+    return originHost && originHost === requestHost?.host.toLowerCase() ? "" : "已拒绝来自其他网站的请求";
+  }
+  const site = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  return site === "cross-site" || site === "same-site" ? "已拒绝来自其他网站的请求" : "";
+}
+
 const server = http.createServer(async (req, res) => {
   try {
+    const rejected = untrustedRequestReason(req);
+    if (rejected) {
+      sendJson(res, 403, { error: rejected });
+      return;
+    }
     const url = new URL(req.url, `http://${req.headers.host}`);
 
     if (url.pathname.startsWith("/api/")) {
@@ -956,6 +994,33 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const upscaleJobMatch = /^\/api\/images\/upscale\/jobs\/([A-Za-z0-9_-]{1,64})(\/result|\/cancel)?$/.exec(url.pathname);
+  if (upscaleJobMatch) {
+    const found = requireUser(req);
+    const [, jobId, action = ""] = upscaleJobMatch;
+    const expected = action === "/cancel" ? "POST" : "GET";
+    if (req.method !== expected) {
+      sendJson(res, 405, { error: "Method not allowed" });
+      return;
+    }
+    const body = action === "/cancel" ? await readJson(req) : {};
+    const job = findComfyUpscaleJob(jobId, found.user.id, {
+      providerId: body.providerId || url.searchParams.get("providerId") || "",
+      promptId: body.promptId || url.searchParams.get("promptId") || "",
+    });
+    if (!job) {
+      sendJson(res, 404, { error: "放大任务不存在或已过期" });
+      return;
+    }
+    if (action === "/result") {
+      sendJson(res, 200, await readComfyUpscaleResult(job));
+      return;
+    }
+    if (action === "/cancel") await cancelComfyUpscaleJob(job);
+    sendJson(res, 200, { job: comfyUpscaleJobView(job) });
+    return;
+  }
+
   if (url.pathname === "/api/images/upscale" && req.method === "POST") {
     const found = requireUser(req);
     const body = await readJson(req);
@@ -995,7 +1060,15 @@ async function handleApi(req, res, url) {
       targetHeight,
       outputFormat,
     };
-    const cost = provider.adapter === "comfyui" ? 0 : costFor("image", model);
+    if (provider.adapter === "comfyui") {
+      const workflowTemplate = loadComfyWorkflow(provider);
+      const imageBlob = await imageSourceToBlob(source);
+      if (!imageBlob) throw upscaleError("输入图片解析失败", 400);
+      const job = startComfyUpscaleJob({ provider, requestBody, imageBlob, workflowTemplate, userId: found.user.id });
+      sendJson(res, 202, { job: comfyUpscaleJobView(job) });
+      return;
+    }
+    const cost = costFor("image", model);
     if (cost) adjustBalance({ userId: found.user.id, delta: -cost, type: "spend", description: `upscale ${model}` });
     try {
       const data = await requestImageUpscale(provider, requestBody);
@@ -1005,8 +1078,6 @@ async function handleApi(req, res, url) {
       if (cost) adjustBalance({ userId: found.user.id, delta: cost, type: "refund", description: `refund upscale ${model}: ${error.message}` });
       recordApiUsage({ userId: found.user.id, route: "images/upscale", model, cost: 0, status: `error: ${error.message}` });
       throw error;
-    } finally {
-      if (provider.adapter === "comfyui" && provider.keepAlive === false) comfyUi.stop?.(provider);
     }
     return;
   }
@@ -1148,6 +1219,8 @@ async function handleApi(req, res, url) {
         if (body.n !== undefined) form.append("n", String(body.n));
         if (body.input_fidelity) form.append("input_fidelity", String(body.input_fidelity));
         if (body.output_format) form.append("output_format", String(body.output_format));
+        if (body.frame_count !== undefined) form.append("frame_count", String(body.frame_count));
+        if (body.frame_duration_ms !== undefined) form.append("frame_duration_ms", String(body.frame_duration_ms));
         if (body.background) form.append("background", String(body.background));
 
         let appended = 0;
@@ -1926,6 +1999,35 @@ function extractImageFromChatMessage(data) {
   return "";
 }
 
+// 上游没给图片时，把它说明的原因带给用户；不带图片数据，也不把长文本写进节点。
+function describeChatImageFailure(data) {
+  const choice = data?.choices?.[0];
+  const message = choice?.message;
+  const reasons = [
+    choice?.native_finish_reason,
+    choice?.finish_reason,
+    choice?.finishReason,
+    data?.promptFeedback?.blockReason,
+    data?.prompt_feedback?.block_reason,
+  ].filter((value) => typeof value === "string" && value);
+  const uniqueReasons = reasons.filter((value, index) => reasons.indexOf(value) === index);
+  const content = Array.isArray(message?.content)
+    ? message.content.map((part) => (typeof part === "string" ? part : part?.text || "")).join(" ")
+    : typeof message?.content === "string" ? message.content : "";
+  const errorText = typeof data?.error === "string" ? data.error : data?.error?.message;
+  const detail = String((typeof message?.refusal === "string" && message.refusal) || errorText || content)
+    .replace(/data:[^\s)"']+/gi, "[数据已省略]")
+    .replace(/\s+/g, " ")
+    .trim();
+  const blocked = uniqueReasons.some((value) => /safety|prohibited|blocklist|content_filter|spii/i.test(value));
+  const summary = blocked ? "上游内容安全审核拦截了这次生成，未返回图片" : "对话接口未返回可用的图片数据";
+  const parts = [summary];
+  if (uniqueReasons.length) parts.push(`结束原因：${uniqueReasons.join(" / ")}`);
+  if (detail) parts.push(`上游说明：${detail.length > 300 ? `${detail.slice(0, 300)}…` : detail}`);
+  if (parts.length === 1) parts.push("上游没有说明原因");
+  return parts.join("；");
+}
+
 // 用对话接口生成图片：prompt 作 text，参考图作 image_url 一并发出。
 async function chatImageGenerate(provider, model, refImages, body) {
   // chat 接口不认 size 字段，把宽高比写进 prompt 文字才有效（实测香蕉只跟随文字描述）
@@ -1942,7 +2044,7 @@ async function chatImageGenerate(provider, model, refImages, body) {
   });
   const url = extractImageFromChatMessage(data);
   if (!url) {
-    const error = new Error("对话接口未返回可用的图片数据");
+    const error = new Error(describeChatImageFailure(data));
     error.statusCode = 502;
     throw error;
   }
@@ -2043,66 +2145,358 @@ async function comfyFetch(provider, route, options = {}) {
   return { response, text };
 }
 
-async function requestComfyUiUpscale(provider, body, imageBlob) {
-  const workflowTemplate = loadComfyWorkflow(provider);
+const comfyUpscaleJobs = new Map();
+const COMFY_JOB_TTL_MS = 30 * 60 * 1000;
+const COMFY_POLL_MS = 750;
+const COMFY_QUEUE_POLL_MS = 1500;
+const COMFY_MAX_POLL_FAILURES = 8;
+const COMFY_MAX_MISSING_CHECKS = 4;
+
+function comfySleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function comfyJsonBody(text) {
+  try { return text ? JSON.parse(text) : {}; } catch { return {}; }
+}
+
+function purgeComfyUpscaleJobs() {
+  const now = Date.now();
+  for (const [id, job] of comfyUpscaleJobs) {
+    if (job.finishedAt && now - job.finishedAt > COMFY_JOB_TTL_MS) comfyUpscaleJobs.delete(id);
+  }
+}
+
+function newComfyUpscaleJob({ id, provider, model, userId, promptId = "" }) {
+  purgeComfyUpscaleJobs();
+  const job = {
+    id,
+    userId,
+    provider,
+    model,
+    clientId: `6mang-upscale-${crypto.randomBytes(8).toString("hex")}`,
+    promptId,
+    status: "running",
+    stage: promptId ? "running" : "connecting",
+    progress: null,
+    queuePosition: null,
+    error: "",
+    createdAt: Date.now(),
+    finishedAt: 0,
+    cancelRequested: false,
+    cancelSettled: false,
+    cancelWaiting: false,
+    output: null,
+    result: null,
+  };
+  comfyUpscaleJobs.set(id, job);
+  return job;
+}
+
+function comfyUpscaleJobView(job) {
+  return {
+    id: job.id,
+    status: job.status,
+    stage: job.stage,
+    progress: job.progress,
+    queuePosition: job.queuePosition,
+    promptId: job.promptId,
+    providerId: job.provider.id,
+    error: job.error,
+    createdAt: job.createdAt,
+    finishedAt: job.finishedAt,
+    cancelWaiting: job.cancelWaiting,
+  };
+}
+
+function startComfyUpscaleJob({ provider, requestBody, imageBlob, workflowTemplate, userId }) {
+  const job = newComfyUpscaleJob({ id: crypto.randomBytes(12).toString("hex"), provider, model: requestBody.model, userId });
+  void runComfyUpscaleJob(job, () => submitComfyUpscale(job, requestBody, imageBlob, workflowTemplate));
+  return job;
+}
+
+// A job the server no longer remembers (for example after a restart) continues from ComfyUI's own prompt_id.
+function findComfyUpscaleJob(id, userId, { providerId, promptId }) {
+  purgeComfyUpscaleJobs();
+  const existing = comfyUpscaleJobs.get(id);
+  if (existing) return existing.userId === userId ? existing : null;
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(promptId || ""))) return null;
+  const provider = getProvider("image", providerId);
+  if (provider.adapter !== "comfyui") return null;
+  const job = newComfyUpscaleJob({ id, provider, model: provider.defaultModel || "", userId, promptId });
+  void runComfyUpscaleJob(job, async () => {});
+  return job;
+}
+
+function comfyStageForNode(workflow, nodeId) {
+  const classType = String(workflow?.[nodeId]?.class_type || "");
+  if (/SaveImage|PreviewImage/i.test(classType)) return "saving";
+  if (/Loader/i.test(classType)) return "loading_model";
+  if (/Upscale/i.test(classType)) return "upscaling";
+  return "running";
+}
+
+function applyComfyProgressEvent(job, workflow, raw) {
+  if (job.status !== "running" || typeof raw !== "string") return;
+  let message;
+  try { message = JSON.parse(raw); } catch { return; }
+  const data = message?.data;
+  if (data?.prompt_id && job.promptId && data.prompt_id !== job.promptId) return;
+  if (message?.type === "execution_start") {
+    job.stage = "running";
+    job.queuePosition = null;
+  } else if (message?.type === "executing" && data?.node) {
+    job.stage = comfyStageForNode(workflow, data.node);
+    job.progress = null;
+    job.queuePosition = null;
+  } else if (message?.type === "progress" && Number(data?.max) > 0) {
+    job.stage = "upscaling";
+    job.progress = { value: Number(data.value) || 0, max: Number(data.max) };
+    job.queuePosition = null;
+  }
+}
+
+// Progress is a bonus: without a usable /ws the job still finishes through /history polling.
+async function connectComfyProgress(job, workflow) {
+  if (typeof WebSocket !== "function") return null;
+  try {
+    const target = new URL(comfyBaseUrl(job.provider));
+    target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+    target.pathname = `${target.pathname.replace(/\/$/, "")}/ws`;
+    target.search = `?clientId=${encodeURIComponent(job.clientId)}`;
+    const socket = job.provider.apiKey
+      ? new WebSocket(target.href, { headers: { Authorization: `Bearer ${job.provider.apiKey}` } })
+      : new WebSocket(target.href);
+    socket.addEventListener("message", (event) => applyComfyProgressEvent(job, workflow, event.data));
+    socket.addEventListener("error", () => {});
+    await Promise.race([
+      new Promise((resolve) => {
+        socket.addEventListener("open", resolve);
+        socket.addEventListener("error", resolve);
+        socket.addEventListener("close", resolve);
+      }),
+      comfySleep(1000),
+    ]);
+    return socket;
+  } catch {
+    return null;
+  }
+}
+
+async function submitComfyUpscale(job, body, imageBlob, workflowTemplate) {
+  const { provider } = job;
+  let status = null;
+  try { status = await comfyUi.status?.(provider); } catch {}
+  job.stage = status?.ready ? "connecting" : "starting";
   await comfyUi.ensureReady(provider);
+  if (job.cancelRequested) { job.cancelSettled = true; return; }
+
+  job.stage = "uploading";
   const form = new FormData();
   // Keep concurrent jobs and existing user uploads independent.
   const uploadName = `6mang-upscale-${crypto.randomBytes(12).toString("hex")}.${mimeToExt(imageBlob.type)}`;
   form.append("image", imageBlob, uploadName);
   form.append("overwrite", "false");
   const upload = await comfyFetch(provider, "/upload/image", { method: "POST", body: form });
-  let uploadData;
-  try { uploadData = upload.text ? JSON.parse(upload.text) : {}; } catch { uploadData = {}; }
-  const filename = uploadData.name || uploadName;
-  const subfolder = uploadData.subfolder || "";
-  const type = uploadData.type || "input";
-
+  const uploadData = comfyJsonBody(upload.text);
   const workflow = replaceWorkflowTokens(workflowTemplate, {
-    IMAGE_FILENAME: filename,
-    IMAGE_SUBFOLDER: subfolder,
-    IMAGE_TYPE: type,
+    IMAGE_FILENAME: uploadData.name || uploadName,
+    IMAGE_SUBFOLDER: uploadData.subfolder || "",
+    IMAGE_TYPE: uploadData.type || "input",
     SCALE: body.scale,
     TARGET_WIDTH: body.targetWidth,
     TARGET_HEIGHT: body.targetHeight,
     OUTPUT_FORMAT: body.outputFormat,
     MODEL: body.model,
   });
+  if (job.cancelRequested) { job.cancelSettled = true; return; }
+
+  job.socket = await connectComfyProgress(job, workflow);
+  job.stage = "queued";
   const submitted = await comfyFetch(provider, "/prompt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt: workflow, client_id: `6mang-upscale-${crypto.randomBytes(8).toString("hex")}` }),
+    body: JSON.stringify({ prompt: workflow, client_id: job.clientId }),
   });
-  let promptData;
-  try { promptData = submitted.text ? JSON.parse(submitted.text) : {}; } catch { promptData = {}; }
-  const promptId = String(promptData.prompt_id || promptData.id || "");
-  if (!promptId) throw upscaleError(promptData.error || "ComfyUI 未返回 prompt_id", 502);
+  const promptData = comfyJsonBody(submitted.text);
+  job.promptId = String(promptData.prompt_id || promptData.id || "");
+  if (!job.promptId) throw upscaleError(promptData.error || "ComfyUI 未返回 prompt_id", 502);
+  // The user may have pressed cancel while the prompt was being submitted.
+  if (job.cancelRequested) {
+    try { await cancelComfyPrompt(job); }
+    catch {
+      // A cancellation transport failure does not mean the computation has
+      // stopped. Keep tracking it and discard its result when it finishes.
+      job.cancelWaiting = true;
+    }
+  }
+}
 
+async function readComfyQueue(job) {
+  const queue = await comfyFetch(job.provider, "/queue", { method: "GET" });
+  const data = comfyJsonBody(queue.text);
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const pending = list(data.queue_pending).slice().sort((a, b) => Number(a?.[0]) - Number(b?.[0]));
+  return {
+    running: list(data.queue_running).some((item) => item?.[1] === job.promptId),
+    position: pending.findIndex((item) => item?.[1] === job.promptId) + 1,
+  };
+}
+
+async function waitForComfyOutput(job) {
   const deadline = Date.now() + UPSCALE_TIMEOUT_MS;
+  let failures = 0, missing = 0, lastQueueCheck = 0;
   while (Date.now() < deadline) {
-    const history = await comfyFetch(provider, `/history/${encodeURIComponent(promptId)}`, { method: "GET" });
-    let historyData;
-    try { historyData = history.text ? JSON.parse(history.text) : {}; } catch { historyData = {}; }
-    const record = historyData?.[promptId] || historyData;
+    if (job.cancelSettled) return null;
+    let record = null;
+    try {
+      const history = await comfyFetch(job.provider, `/history/${encodeURIComponent(job.promptId)}`, { method: "GET" });
+      const historyData = comfyJsonBody(history.text);
+      record = historyData?.[job.promptId] || historyData;
+      failures = 0;
+    } catch (error) {
+      failures += 1;
+      if (failures >= COMFY_MAX_POLL_FAILURES) throw upscaleError(`ComfyUI 连接中断：${error.message}`, 502);
+      await comfySleep(COMFY_POLL_MS);
+      continue;
+    }
     const failure = comfyExecutionError(record);
     if (failure) throw upscaleError(failure, 502);
-    const outputs = record?.outputs || {};
-    const images = Object.values(outputs).flatMap((entry) => Array.isArray(entry?.images) ? entry.images : []);
-    const output = images.find((item) => item?.filename) || null;
-    if (output) {
-      const query = new URLSearchParams({
-        filename: String(output.filename),
-        subfolder: String(output.subfolder || ""),
-        type: String(output.type || "output"),
-      });
-      const rendered = await comfyFetch(provider, `/view?${query.toString()}`, { method: "GET", binary: true });
-      const buffer = Buffer.from(await rendered.response.arrayBuffer());
-      const mime = rendered.response.headers.get("content-type") || "image/png";
-      return { data: [{ b64_json: buffer.toString("base64"), mime }] };
+    const images = Object.values(record?.outputs || {}).flatMap((entry) => (Array.isArray(entry?.images) ? entry.images : []));
+    const output = images.find((item) => item?.filename);
+    if (output) return output;
+    if (record?.status?.completed === true) throw upscaleError("ComfyUI 工作流已完成，但没有输出图片", 502);
+
+    const now = Date.now();
+    if (now - lastQueueCheck >= COMFY_QUEUE_POLL_MS) {
+      lastQueueCheck = now;
+      try {
+        const { running, position } = await readComfyQueue(job);
+        job.queuePosition = position || null;
+        if (running && job.stage === "queued") job.stage = "running";
+        if (!running && position) job.stage = "queued";
+        missing = running || position ? 0 : missing + 1;
+        if (missing >= COMFY_MAX_MISSING_CHECKS) throw upscaleError("ComfyUI 中找不到这个任务，可能已重启，请重新运行", 502);
+      } catch (error) {
+        if (missing >= COMFY_MAX_MISSING_CHECKS) throw error;
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, 750));
+    await comfySleep(COMFY_POLL_MS);
   }
   throw upscaleError("ComfyUI 放大任务超时", 504);
+}
+
+async function fetchComfyOutput(job, output) {
+  const query = new URLSearchParams({
+    filename: String(output.filename),
+    subfolder: String(output.subfolder || ""),
+    type: String(output.type || "output"),
+  });
+  const rendered = await comfyFetch(job.provider, `/view?${query.toString()}`, { method: "GET", binary: true });
+  const buffer = Buffer.from(await rendered.response.arrayBuffer());
+  return { buffer, mime: rendered.response.headers.get("content-type") || "image/png" };
+}
+
+async function runComfyUpscaleJob(job, prepare) {
+  let outcome = "done", error = "";
+  try {
+    await prepare();
+    if (job.promptId && !job.cancelSettled) {
+      const output = await waitForComfyOutput(job);
+      if (output && !job.cancelRequested) {
+        job.stage = "saving";
+        job.progress = null;
+        job.output = output;
+        // Read now: keepAlive=false stops ComfyUI as soon as the job ends.
+        job.result = await fetchComfyOutput(job, output);
+      }
+    }
+    if (!job.output) outcome = "canceled";
+  } catch (failure) {
+    outcome = job.cancelRequested ? "canceled" : "failed";
+    error = outcome === "failed" ? failure.message || "ComfyUI 放大失败" : "";
+  }
+  try { job.socket?.close(); } catch {}
+  job.socket = null;
+  try {
+    recordApiUsage({ userId: job.userId, route: "images/upscale", model: job.model, cost: 0, status: outcome === "done" ? "ok" : outcome === "canceled" ? "canceled" : `error: ${error}` });
+  } catch (usageError) {
+    console.error(`[upscale] usage record failed: ${usageError.message}`);
+  }
+  job.error = error;
+  job.progress = null;
+  job.queuePosition = null;
+  job.stage = outcome;
+  job.finishedAt = Date.now();
+  job.status = outcome;
+  job.cancelWaiting = false;
+  if (job.provider.keepAlive === false) await stopIdleComfyUi(job);
+}
+
+async function stopIdleComfyUi(job) {
+  const sameInstanceRunning = () => [...comfyUpscaleJobs.values()].some((other) =>
+    other !== job && other.status === "running" && comfyBaseUrl(other.provider) === comfyBaseUrl(job.provider));
+  if (sameInstanceRunning()) return;
+  // A managed instance may also have work from the ComfyUI editor. Never
+  // shut it down merely because one of the canvas jobs has finished.
+  try {
+    const { text } = await comfyFetch(job.provider, "/queue", { method: "GET" });
+    const queue = comfyJsonBody(text);
+    if (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)) return;
+    if (queue.queue_running.length || queue.queue_pending.length || sameInstanceRunning()) return;
+    comfyUi.stop?.(job.provider);
+  } catch {}
+}
+
+async function cancelComfyPrompt(job) {
+  // Recent ComfyUI has an endpoint whose contract is cancellation by job ID.
+  // Older portable builds ignore prompt_id on /interrupt, so never use that
+  // legacy global endpoint on a ComfyUI instance shared with other work.
+  try {
+    const { text } = await comfyFetch(job.provider, `/api/jobs/${encodeURIComponent(job.promptId)}/cancel`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const result = comfyJsonBody(text);
+    if (typeof result.cancelled === "boolean") {
+      job.cancelSettled = result.cancelled;
+      return;
+    }
+  } catch (error) {
+    if (![404, 405].includes(error.statusCode)) throw error;
+  }
+  const { running, position } = await readComfyQueue(job);
+  if (position) {
+    await comfyFetch(job.provider, "/queue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delete: [job.promptId] }),
+    });
+    // The worker can dequeue our prompt while the deletion request is in
+    // flight. Only consider it stopped after checking its actual state.
+    const remaining = await readComfyQueue(job);
+    job.cancelSettled = !remaining.running && !remaining.position;
+  }
+  job.cancelWaiting = !job.cancelSettled && (running || Boolean(position));
+}
+
+async function cancelComfyUpscaleJob(job) {
+  if (job.status !== "running" || job.cancelRequested) return;
+  job.cancelRequested = true;
+  try {
+    if (job.promptId) await cancelComfyPrompt(job);
+  } catch (error) {
+    job.cancelRequested = false;
+    job.cancelWaiting = false;
+    throw error;
+  }
+}
+
+async function readComfyUpscaleResult(job) {
+  if (job.status !== "done" || !job.output) throw upscaleError("放大结果尚未就绪", 409);
+  const result = job.result || await fetchComfyOutput(job, job.output);
+  // ComfyUI still holds the file; do not keep large images in memory after delivery.
+  job.result = null;
+  return { data: [{ b64_json: result.buffer.toString("base64"), mime: result.mime }] };
 }
 
 async function requestHttpUpscale(provider, body, imageBlob) {
@@ -2137,7 +2531,6 @@ async function requestImageUpscale(provider, body) {
   const source = Array.isArray(body.image) ? body.image[0] : body.image;
   const imageBlob = await imageSourceToBlob(source);
   if (!imageBlob) throw upscaleError("输入图片解析失败", 400);
-  if (provider.adapter === "comfyui") return requestComfyUiUpscale(provider, body, imageBlob);
   if (provider.adapter === "http") return requestHttpUpscale(provider, body, imageBlob);
   throw upscaleError(`不支持的超分 Provider 适配器：${provider.adapter || "未知"}`, 400);
 }
@@ -2294,6 +2687,14 @@ function sendStaticFile(filePath, res) {
 function readJson(req) {
   const maxBytes = 64 * 1024 * 1024;
   return new Promise((resolve, reject) => {
+    // text/plain and form posts need no CORS preflight, so they must not reach JSON handlers.
+    const contentType = String(req.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
+    if (contentType && contentType !== "application/json") {
+      const error = new Error("请求必须使用 application/json");
+      error.statusCode = 415;
+      reject(error);
+      return;
+    }
     const chunks = [];
     let total = 0;
     req.on("data", (chunk) => {

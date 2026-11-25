@@ -271,6 +271,58 @@ details.storyboard-section > summary.storyboard-section-title {
   padding: 10px;
 }
 
+.upscale-job {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.upscale-job-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.upscale-job-row span:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.upscale-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border-color);
+}
+
+.upscale-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-color);
+  transition: width 0.3s ease;
+}
+
+.upscale-progress.indeterminate span {
+  width: 35%;
+  animation: upscale-progress-slide 1.4s ease-in-out infinite;
+}
+
+@keyframes upscale-progress-slide {
+  0% { margin-left: -35%; }
+  100% { margin-left: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upscale-progress.indeterminate span { width: 100%; opacity: 0.5; animation: none; }
+}
+
+.upscale-cancel {
+  margin-top: 6px;
+}
+
 .upscale-preview {
   min-height: 150px;
   display: flex;
@@ -305,7 +357,8 @@ details.storyboard-section > summary.storyboard-section-title {
   font-size: 13px;
 }
 
-.node[data-type="imageUpscale"] .node-button:disabled {
+.node[data-type="imageUpscale"] .node-button:disabled,
+.node[data-type="characterEnvironmentConfig"] .node-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

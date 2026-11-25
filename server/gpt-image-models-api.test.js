@@ -7,7 +7,7 @@ const { Readable } = require("node:stream");
 
 const serverPath = path.join(__dirname, "server.js");
 const serverSource = fs.readFileSync(serverPath, "utf8");
-const MODEL_IDS = ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst"];
+const MODEL_IDS = ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"];
 const TIMEOUT_MS = 15 * 60 * 1000;
 const IMAGE_RESULT = { data: [{ b64_json: "test-image-result" }] };
 const PNG = Buffer.from(
@@ -127,7 +127,7 @@ function createApiHarness({ upstream, providerOverrides = {} } = {}) {
       const request = Readable.from([Buffer.from(JSON.stringify(body))]);
       request.method = "POST";
       request.url = "/api/images/generations";
-      request.headers = { host: "unit.test", cookie: "huobao_session=test-session" };
+      request.headers = { host: "127.0.0.1:8787", cookie: "huobao_session=test-session" };
       let result;
       const response = {
         writeHead(status, headers) { this.status = status; this.headers = headers; },
@@ -174,7 +174,9 @@ async function assertUpstreamRequest(harness, model, mode, body) {
   const form = await new Response(request.body, {
     headers: { "Content-Type": request.headers["Content-Type"] },
   }).formData();
-  for (const key of ["prompt", "size", "quality", "n", "output_format"]) {
+  const fields = ["prompt", "size", "quality", "n", "output_format"];
+  if (body.output_format === "gif") fields.push("frame_count", "frame_duration_ms");
+  for (const key of fields) {
     assert.equal(form.get(key), String(body[key]), key);
   }
   assert.equal(form.get("model"), model);
@@ -188,6 +190,38 @@ async function assertUpstreamRequest(harness, model, mode, body) {
     assert.equal(file.name, "ref.png");
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), PNG);
   }
+}
+
+for (const model of ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
+  for (const mode of INPUT_MODES) {
+    test(`${model}: ${mode.name} forwards animated GIF controls`, async () => {
+      const harness = createApiHarness();
+      const body = input(model, mode, { size: "auto", output_format: "gif", frame_count: 7, frame_duration_ms: 120 });
+      const result = await harness.generate(body);
+      assert.deepEqual(result, { status: 200, body: IMAGE_RESULT });
+      await assertUpstreamRequest(harness, model, mode, body);
+      assertSuccessfulBilling(harness, model);
+    });
+  }
+}
+
+for (const [label, extra, expected] of [
+  ["legacy model", { model: "gpt-image-2.5-flare", output_format: "gif" }, /动画 GIF 输出需要 GPT Image 2\.6/],
+  ["invalid frame count", { output_format: "gif", frame_count: 1 }, /GIF 帧数必须是 2 到 16/],
+  ["invalid frame duration", { output_format: "gif", frame_duration_ms: 10 }, /GIF 帧间隔必须是 20 到 2000/],
+  ["frame controls without GIF", { output_format: "png", frame_count: 7 }, /只能与 output_format=gif/],
+  ["auto size without GIF", { size: "auto", output_format: "png" }, /尺寸无效/],
+]) {
+  test(`GIF validation rejects ${label} before charging or calling upstream`, async () => {
+    const harness = createApiHarness();
+    const result = await harness.generate(input("gpt-image-2.6-flare", INPUT_MODES[0], extra));
+    assert.equal(result.status, 400);
+    assert.match(result.body.error, expected);
+    assert.equal(harness.balance, 100);
+    assert.deepEqual(harness.transactions, []);
+    assert.deepEqual(harness.requests, []);
+    assert.deepEqual(harness.usage, []);
+  });
 }
 
 function assertSuccessfulBilling(harness, model) {
@@ -303,4 +337,31 @@ test("147 nano banana 2.1 uses chat completions and the Banana 2 canvas rate", a
   assert.equal(harness.balance, 94);
   assert.deepEqual(harness.transactions.map(({ delta, type }) => ({ delta, type })), [{ delta: -6, type: "spend" }]);
   assert.deepEqual(harness.usage, [{ userId: 7, route: "images/generations", model, cost: 6, status: "ok" }]);
+});
+
+test("a chat image response without an image reports the upstream reason and refunds", async () => {
+  const model = "gemini-nano-banana-2.1";
+  const longText = "说明".repeat(400);
+  for (const [reply, expected, unexpected] of [
+    [{ choices: [{ finish_reason: "stop", native_finish_reason: "IMAGE_SAFETY", message: { content: "" } }] }, /内容安全审核拦截.*结束原因：IMAGE_SAFETY \/ stop/],
+    [{ promptFeedback: { blockReason: "PROHIBITED_CONTENT" }, choices: [{ message: {} }] }, /内容安全审核拦截.*PROHIBITED_CONTENT/],
+    [{ choices: [{ finish_reason: "stop", message: { content: "I can't generate that image." } }] }, /未返回可用的图片数据.*结束原因：stop.*上游说明：I can't generate that image\./],
+    [{ choices: [{ message: { content: [{ type: "text", text: "分块说明" }] } }] }, /上游说明：分块说明/],
+    [{ choices: [{ message: { refusal: "refused here", content: "ignored" } }] }, /上游说明：refused here/, /ignored/],
+    [{ choices: [{ message: { content: "see data:text/plain;base64,QUJD end" } }] }, /\[数据已省略\] end/, /QUJD/],
+    [{ choices: [{ message: { content: longText } }] }, /…$/],
+    [{ choices: [{ message: { content: "" } }] }, /上游没有说明原因/],
+    [{}, /上游没有说明原因/],
+  ]) {
+    const harness = createApiHarness({
+      providerOverrides: { defaultModel: model, models: [{ id: model, label: "nano banana 2.1" }] },
+      upstream: () => ({ ok: true, status: 200, text: JSON.stringify(reply) }),
+    });
+    const result = await harness.generate(input(model, INPUT_MODES[0]));
+    assert.equal(result.status, 502);
+    assert.match(result.body.error, expected);
+    if (unexpected) assert.doesNotMatch(result.body.error, unexpected);
+    assert.ok(result.body.error.length < 420, "The node must not receive unbounded upstream text");
+    assert.equal(harness.balance, 100);
+  }
 });

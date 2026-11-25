@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-test("fresh runtime settings keep Seedream on Volcengine and use GPT Image 2.5 on 147", () => {
+test("fresh runtime settings keep Seedream on Volcengine and offer GPT Image 2.5 / 2.6 on 147", () => {
   const source = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
   const settingsPath = "test-settings.json";
   let settingsReads = 0;
@@ -38,11 +38,15 @@ test("fresh runtime settings keep Seedream on Volcengine and use GPT Image 2.5 o
 
   assert.equal(imageProviders.default.models.some((model) => model.id === modelId), false);
   assert.equal(imageProviders.volc.models.some((model) => model.id === modelId), true);
+  assert.equal(imageProviders.volc.defaultModel, "doubao-seedream-5-5-261028");
+  assert.equal(imageProviders.volc.models.some((model) => model.id === "doubao-seedream-5-5-261028"), true);
   assert.equal(settings.providers.image.default, "default");
   assert.equal(imageProviders.default.baseUrl, "https://147ai.com/v1");
   assert.equal(imageProviders.default.defaultModel, "gpt-image-2.5-flare");
   assert.deepEqual(Array.from(imageProviders.default.models, (model) => model.id), [
     "gpt-image-2.5-flare",
     "gpt-image-2.5-sunburst",
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
   ]);
 });

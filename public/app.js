@@ -865,6 +865,9 @@ let modelDefaults = loadModelDefaults();
 let state = loadState();
 let selectedNodeId = state.nodes[0]?.id ?? null;
 let selectedNodeIds = new Set(selectedNodeId ? [selectedNodeId] : []);
+const nodeClipboardType = "application/x-6mang-nodes+json";
+const nodeClipboardPrefix = "6mang-nodes:v1\n";
+let lastNodePaste = { text: "", projectId: null, count: 0 };
 let drag = null;
 let marquee = null;
 let pendingConnection = null;
@@ -2336,6 +2339,7 @@ function showEditor() {
   syncProjectName();
   applyTheme();
   render();
+  resumePendingUpscales();
 }
 
 function openProject(projectId) {
@@ -3411,6 +3415,18 @@ function renderNodeBody(node) {
     const model = normalizeModelValue("image", node.data.model) || getDefaultModel("image");
     const klingTool = window.KlingProvider?.toolFor("image", refSlots.length > 0) || "";
     const klingParamRows = renderKlingDynamicParams(node, "image");
+    const gptImageGifRows = isGptImageGifModel(model) ? `
+      <div class="node-row"><span>格式</span><select data-field="outputFormat">${optionPairs([[
+        "png", "PNG · 透明/无损",
+      ], ["jpeg", "JPEG · 更小文件"], ["gif", "GIF · 动画"]], node.data.outputFormat || "png")}</select></div>
+      ${String(node.data.outputFormat || "png").toLowerCase() === "gif" ? `
+        <div class="node-row"><span>帧数</span><input type="number" data-field="frameCount" min="2" max="16" step="1" value="${escapeHtml(normalizeGifFrameCount(node.data.frameCount))}"></div>
+        <div class="node-row"><span>帧间隔</span><input type="number" data-field="frameDurationMs" min="20" max="2000" step="10" value="${escapeHtml(normalizeGifFrameDurationMs(node.data.frameDurationMs))}"><span class="node-unit">ms</span></div>
+        <div class="node-tip">GIF 支持 2–16 帧，帧间隔 20–2000 毫秒；帧尺寸会按帧数自动匹配像素预算。</div>` : ""}` : "";
+    const seedream55Rows = window.SeedreamTools?.isSeedream55Model(model) ? `
+      <div class="node-row"><span>尺寸</span><select data-field="size">${optionPairs(imageSizeOptions(model), getImageSizeValue(model, node.data.size))}</select></div>
+      <div class="node-row"><span>背景</span><select data-field="background">${optionPairs([["auto", "自动"], ["opaque", "不透明"], ["transparent", "透明 · RGBA"]], node.data.background || "auto")}</select></div>
+      <div class="node-row"><span>格式</span><select data-field="outputFormat"${node.data.background === "transparent" ? " disabled" : ""}>${optionPairs([["png", "PNG · 透明/无损"], ["jpeg", "JPEG · 更小文件"]], node.data.background === "transparent" ? "png" : node.data.outputFormat || "png")}</select></div>` : "";
     const seedreamProRows = isSeedream5ProImageModel(model) ? `
       <div class="node-row"><span>尺寸</span><select data-field="size">${optionPairs(imageSizeOptions(model), getImageSizeValue(model, node.data.size))}</select></div>
       <div class="node-row"><span>格式</span><select data-field="outputFormat">${optionPairs([["png", "PNG · 透明/无损"], ["jpeg", "JPEG · 更小文件"]], node.data.outputFormat || "png")}</select></div>
@@ -3420,9 +3436,12 @@ function renderNodeBody(node) {
       <div class="node-row"><span>比例</span><select data-field="mjAr">${options(mjAspectOptions, node.data.mjAr || "1:1")}</select></div>
       <div class="node-row"><span>版本</span><select data-field="mjVersion">${options(mjVersionsFor(model), getMjVersion(model, node.data.mjVersion))}</select></div>
       <div class="node-row"><span>速度</span><select data-field="mjSpeed">${options(mjSpeedOptions, node.data.mjSpeed || "fast")}</select></div>`
+      : seedream55Rows
+        ? seedream55Rows
       : seedreamProRows
         ? seedreamProRows
       : `
+      ${gptImageGifRows}
       <div class="node-row"><span>画质</span><select data-field="quality">${options(imageQualityOptions(model), getImageQualityValue(model, node.data.quality))}</select></div>
       ${renderImageSizeControl(model, node.data)}`);
     return `
@@ -3552,12 +3571,11 @@ function renderNodeBody(node) {
   if (node.type === "characterEnvironmentConfig") {
     const d = node.data;
     const refs = getImageReferenceSlots(node.id);
-    const hasCharacter = Boolean(refs[0]?.node?.data?.url);
-    const ready = hasCharacter && Boolean(String(d.environment || "").trim());
+    const { hasCharacter, hasEnvironment, ready, hint } = characterEnvironmentInputs(node, refs);
     return `
       <div class="node-row"><span>模型</span><select data-field="model">${modelOptionsForNode("image", d.providerId, d.model, "image_to_image")}</select></div>
       ${renderImageSizeControl(normalizeModelValue("image", d.model) || getDefaultModel("image"), d)}
-      <div class="node-row node-row-col"><span>环境描述</span><textarea data-field="environment" placeholder="森林营地、雨夜街道、飞船驾驶舱……">${escapeHtml(d.environment || "")}</textarea></div>
+      <div class="node-row node-row-col"><span>环境描述</span><textarea data-field="environment" placeholder="已连接环境参考图时可留空；也可描述森林营地、雨夜街道……">${escapeHtml(d.environment || "")}</textarea></div>
       <div class="node-row"><span>角色动作</span><input type="text" data-field="interaction" placeholder="站在路灯下，手持雨伞，观察远处" value="${escapeHtml(d.interaction || "")}"></div>
       <div class="node-row"><span>镜头构图</span><input type="text" data-field="camera" placeholder="全身，中景，保持角色完整" value="${escapeHtml(d.camera || "")}"></div>
       <div class="node-row"><span>光线氛围</span><input type="text" data-field="lighting" placeholder="冷暖对比、夕阳、薄雾、霓虹反射" value="${escapeHtml(d.lighting || "")}"></div>
@@ -3565,9 +3583,9 @@ function renderNodeBody(node) {
       ${renderImageGenerationInputs(node)}
       <div class="node-indicators character-slots">
         <span class="indicator ${hasCharacter ? "ready" : ""}">①角色参考 ${hasCharacter ? "✓" : "○"}</span>
-        <span class="indicator ${refs.length > 1 ? "ready" : ""}">②环境参考 ${refs.length > 1 ? "✓" : "可选"}</span>
+        <span class="indicator ${hasEnvironment ? "ready" : ""}">②环境参考 ${hasEnvironment ? "✓" : "可选"}</span>
       </div>
-      <div class="node-tip">第1张图片固定角色外观，第2张可选环境参考；填写环境描述后生成。</div>
+      <div class="${ready ? "node-tip" : "node-inline-error"}" data-character-environment-hint>${escapeHtml(hint)}</div>
       <button class="node-button" data-node-action="generate-character-environment" ${ready ? "" : "disabled"}>放入环境并生成</button>
     `;
   }
@@ -3916,15 +3934,9 @@ function renderNodeBody(node) {
     const modelReady = supportsUpscaleModel(d.providerId, d.model);
     const comfyWorkflowReady = provider?.adapter !== "comfyui" || Boolean(provider.workflowPath || provider.workflow);
     const configured = (provider?.configured && comfyWorkflowReady) || isKlingProviderItem(provider);
-    const comfyStatusLabels = {
-      checking: "检查 ComfyUI",
-      starting: "启动 ComfyUI",
-      ready: "ComfyUI 已就绪",
-      running: "ComfyUI 放大中",
-      done: "已完成",
-      error: "上次失败，可重试",
-    };
-    const comfyStatus = provider?.adapter === "comfyui" && d.upscaleStatus ? comfyStatusLabels[d.upscaleStatus] || d.upscaleStatus : "";
+    const upscaleRunning = activeImageUpscaleRuns.has(node.id);
+    const comfyStatusLabels = { done: "已完成", error: "上次失败，可重试", canceled: "已取消" };
+    const comfyStatus = provider?.adapter === "comfyui" ? comfyStatusLabels[d.upscaleStatus] || "" : "";
     const sourceLabel = d.sourceWidth && d.sourceHeight ? `${d.sourceWidth} × ${d.sourceHeight}` : "读取中…";
     const targetLabel = target?.error ? "尺寸不可用" : target ? `${target.width} × ${target.height}${target.limited ? " · 已按上限调整" : ""}` : "读取中…";
     return `
@@ -3942,7 +3954,9 @@ function renderNodeBody(node) {
       ${!modelReady ? '<div class="storyboard-warn">当前图片模型未声明支持超分，请在 Provider 模型池中开启「upscale」能力。</div>' : provider?.adapter === "comfyui" && !comfyWorkflowReady ? '<div class="storyboard-warn">请先在 ComfyUI Provider 中填写 Save API Format 工作流路径。</div>' : !configured ? '<div class="storyboard-warn">超分 Provider 尚未配置，保存设置后才能提交。</div>' : ""}
       ${target?.error ? `<div class="node-inline-error upscale-size-error">${escapeHtml(target.error)}</div>` : ""}
       ${d.upscaleError ? `<div class="node-inline-error">${escapeHtml(d.upscaleError)}</div>` : ""}
-      <button class="node-button" data-node-action="generate-upscale" ${modelReady && configured && !target?.error && !activeImageUpscaleRuns.has(node.id) ? "" : "disabled"}>${activeImageUpscaleRuns.has(node.id) ? "处理中…" : "生成放大图"}</button>
+      ${upscaleRunning ? renderUpscaleJobStatus(d) : ""}
+      <button class="node-button" data-node-action="generate-upscale" ${modelReady && configured && !target?.error && !upscaleRunning ? "" : "disabled"}>${upscaleRunning ? "处理中…" : "生成放大图"}</button>
+      ${upscaleRunning && d.upscaleJob?.id ? `<button class="node-secondary-button upscale-cancel" data-node-action="cancel-upscale" ${d.upscaleCanceling ? "disabled" : ""}>${d.upscaleCanceling ? "正在取消…" : "取消放大"}</button>` : ""}
     `;
   }
 
@@ -5555,6 +5569,8 @@ function createCanvasNode(type, position, data = {}) {
       quality: "标准画质",
       size: getImageSizeValue(getDefaultModel("image"), "2048x2048"),
       outputFormat: "png",
+      frameCount: 9,
+      frameDurationMs: 200,
       promptOptimization: "standard",
     },
     image: { label: "图片节点", url: false },
@@ -5849,7 +5865,57 @@ function removeNodes(ids) {
 function duplicateNode(id) {
   const node = getNode(id);
   if (!node) return;
-  return addNode(node.type, { x: node.position.x + 36, y: node.position.y + 36 }, { ...node.data, label: `${node.data.label} copy` });
+  return addNode(node.type, { x: node.position.x + 36, y: node.position.y + 36 }, withoutUpscaleJobState({ ...node.data, label: `${node.data.label} copy` }));
+}
+
+function copySelectedNodes(event) {
+  if (event.defaultPrevented || !projectHome.hidden || appShell.hidden || activeModel3dEditor || isTypingTarget(event.target)) return;
+  const nodes = state.nodes.filter((node) => selectedNodeIds.has(node.id));
+  if (!nodes.length || !event.clipboardData) return;
+  const ids = new Set(nodes.map((node) => node.id));
+  const text = nodeClipboardPrefix + JSON.stringify({
+    nodes,
+    edges: state.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)),
+    groups: state.groups.filter((group) => group.nodeIds.every((id) => ids.has(id))),
+  });
+  event.clipboardData.setData(nodeClipboardType, text);
+  event.clipboardData.setData("text/plain", text);
+  event.preventDefault();
+  lastNodePaste = { text, projectId: projectLibrary.activeProjectId, count: 0 };
+  showToast(`已复制 ${nodes.length} 个节点，按 Ctrl+V 粘贴`);
+}
+
+function pasteCopiedNodes(event) {
+  const text = event.clipboardData?.getData(nodeClipboardType) || event.clipboardData?.getData("text/plain") || "";
+  if (!text.startsWith(nodeClipboardPrefix)) return false;
+  event.preventDefault();
+  try {
+    const workflow = sanitizeWorkflowState(JSON.parse(text.slice(nodeClipboardPrefix.length)));
+    const ids = new Map(workflow.nodes.map((node) => [node.id, makeId()]));
+    if (ids.size !== workflow.nodes.length) throw new Error("节点 ID 重复");
+    const projectId = projectLibrary.activeProjectId;
+    const count = lastNodePaste.text === text && lastNodePaste.projectId === projectId ? lastNodePaste.count + 1 : 1;
+    const nodes = workflow.nodes.map((node) => ({
+      ...node,
+      id: ids.get(node.id),
+      position: { x: node.position.x + 36 * count, y: node.position.y + 36 * count },
+      data: withoutUpscaleJobState({ ...node.data, loading: false, ...(ids.has(node.data.sourceNodeId) ? { sourceNodeId: ids.get(node.data.sourceNodeId) } : {}) }),
+    }));
+    const edges = workflow.edges.map((edge) => ({ ...edge, id: makeId(), source: ids.get(edge.source), target: ids.get(edge.target) }));
+    const groups = workflow.groups.map((group) => ({ ...group, id: makeId(), nodeIds: group.nodeIds.map((id) => ids.get(id)) }));
+    commitHistory();
+    state.nodes.push(...nodes);
+    state.edges.push(...edges);
+    state.groups.push(...groups);
+    setSelectedNodes(nodes.map((node) => node.id));
+    lastNodePaste = { text, projectId, count };
+    saveState();
+    render();
+    showToast(`已粘贴 ${nodes.length} 个节点`);
+  } catch {
+    showToast("无法粘贴节点，剪贴板中的节点数据无效");
+  }
+  return true;
 }
 
 function createGroupFromSelection() {
@@ -5966,6 +6032,39 @@ const fluxImageRatios = [
   ["2:3", "2:3"],
 ];
 
+// GPT Image 2.6 supports native animated GIF output. Keep this capability
+// separate from the broader GPT Image model check so that older/other image
+// providers never receive GIF-only request fields by accident.
+function isGptImageGifModel(model) {
+  return /^gpt-image-2\.6-(?:flare|sunburst)$/i.test(normalizeModelValue("image", model));
+}
+
+function normalizeGifFrameCount(value) {
+  const count = Math.round(Number(value) || 9);
+  return Math.max(2, Math.min(16, count));
+}
+
+function normalizeGifFrameDurationMs(value) {
+  const raw = Math.round(Number(value) || 200);
+  return Math.max(20, Math.min(2000, Math.round(raw / 10) * 10));
+}
+
+function gifSizeForRequest(model, size, frameCount) {
+  if (!isGptImageGifModel(model)) return size;
+  const parsed = window.GptImage2Sizes.parseSize?.(size);
+  if (!parsed) return "auto";
+  // The upstream GIF encoder lays frames out on a near-square sheet. Keep a
+  // concrete size when the sheet still fits GPT Image's edge/pixel limits;
+  // otherwise let the API choose a legal frame size instead of sending a
+  // static-image preset that becomes an oversized sheet.
+  const grid = Math.ceil(Math.sqrt(normalizeGifFrameCount(frameCount)));
+  const totalPixels = parsed.width * parsed.height * grid * grid;
+  const sheetEdge = Math.max(parsed.width, parsed.height) * grid;
+  const maxPixels = Number(window.GptImage2Sizes.MAX_PIXELS) || 8294400;
+  const maxEdge = Number(window.GptImage2Sizes.MAX_EDGE) || 3840;
+  return totalPixels <= maxPixels && sheetEdge <= maxEdge ? parsed.size : "auto";
+}
+
 function isStandardImageModel(model) {
   return isGptImage2Model(model) || [
     "gemini-3-pro-image-preview",
@@ -5976,6 +6075,17 @@ function isStandardImageModel(model) {
 
 function isGptImage2Model(model) {
   return window.GptImageModels.isModel(normalizeModelValue("image", model));
+}
+
+function normalizeImageConfigGifState(node) {
+  if (!node?.data || node.type !== "imageConfig") return;
+  const format = String(node.data.outputFormat || "png").trim().toLowerCase();
+  const seedreamStatic = window.SeedreamTools?.isSeedream55Model(node.data.model) || window.SeedreamTools?.isProModel(node.data.model);
+  const formats = isGptImageGifModel(node.data.model) ? ["png", "jpeg", "gif"] : seedreamStatic ? ["png", "jpeg"] : ["png"];
+  node.data.outputFormat = formats.includes(format) ? format : "png";
+  if (window.SeedreamTools?.isSeedream55Model(node.data.model) && node.data.background === "transparent") node.data.outputFormat = "png";
+  node.data.frameCount = normalizeGifFrameCount(node.data.frameCount);
+  node.data.frameDurationMs = normalizeGifFrameDurationMs(node.data.frameDurationMs);
 }
 
 function isSeedream5ImageModel(model) {
@@ -6126,6 +6236,7 @@ function imageSizeForAspect(model, aspect, preferredSize) {
 
 function referenceImageSizeTiers(model) {
   if (isGptImage2Model(model)) return ["1K", "2K", "4K"];
+  if (window.SeedreamTools?.isSeedream55Model(normalizeModelValue("image", model))) return ["1K", "1.5K", "2K"];
   if (isSeedream5ProImageModel(model)) return ["1K", "2K"];
   return [];
 }
@@ -6137,7 +6248,7 @@ function referenceImageSizeTier(model, data = {}) {
   if (data.sizeTier) return tiers.includes("2K") ? "2K" : "";
   const inferred = isGptImage2Model(model)
     ? window.GptImage2Sizes.inferPreset(data.size).tier
-    : imageSizeOptions(model).find(([size]) => size === data.size)?.[1].match(/\b([124]K)\b/)?.[1];
+    : imageSizeOptions(model).find(([size]) => size === data.size)?.[1].match(/\b(1\.5K|[124]K)\b/)?.[1];
   return tiers.includes(inferred) ? inferred : tiers.includes("2K") ? "2K" : "";
 }
 
@@ -6145,7 +6256,8 @@ function renderReferenceImageSizeControl(node) {
   const model = normalizeModelValue("image", node.data.model) || getDefaultModel("image");
   const tiers = referenceImageSizeTiers(model);
   const selected = referenceImageSizeTier(model, node.data);
-  const choices = ["1K", "2K", "4K"].map((tier) =>
+  const visibleTiers = tiers.includes("1.5K") ? ["1K", "1.5K", "2K", "4K"] : ["1K", "2K", "4K"];
+  const choices = visibleTiers.map((tier) =>
     `<option value="${tier}"${tier === selected ? " selected" : ""}${tiers.includes(tier) ? "" : " disabled"}>${tier}${tiers.includes(tier) ? "" : "（当前模型不支持）"}</option>`
   ).join("");
   return `<div class="node-row"><span>分辨率</span><select data-field="sizeTier"${tiers.length ? "" : " disabled"}>${tiers.length ? "" : '<option value="" selected>由模型决定</option>'}${choices}</select></div>`;
@@ -6158,7 +6270,7 @@ function referenceImageSizeForAspect(model, aspect, data = {}) {
     const { ratio } = window.GptImage2Sizes.presetForAspect(targetAspect, data.size);
     return window.GptImage2Sizes.getPreset(ratio, tier).size;
   }
-  if (isSeedream5ProImageModel(model)) {
+  if (isSeedream5ProImageModel(model) || window.SeedreamTools?.isSeedream55Model(normalizeModelValue("image", model))) {
     const candidates = imageSizeOptions(model).filter(([, label]) => label.endsWith(` · ${tier}`));
     return nearestByAspect(candidates.map(([size]) => size), targetAspect);
   }
@@ -6363,7 +6475,8 @@ async function requestImageGeneration(configNode, prompt, refImages = []) {
     if (!source) throw new Error("可灵图片任务完成但未返回图片地址");
     return persistImageSource(source);
   }
-  const source = extractImageSource(data);
+  const outputFormat = String(configNode?.data?.outputFormat || "").toLowerCase();
+  const source = extractImageSource(data, isGptImageGifModel(configNode?.data?.model) && outputFormat === "gif" ? "image/gif" : "");
   if (!source) throw new Error("图像接口未返回可显示的图片地址或 base64 数据");
   return persistImageSource(source);
 }
@@ -6371,9 +6484,12 @@ async function requestImageGeneration(configNode, prompt, refImages = []) {
 function buildImageGenerationBody(configNode, prompt, refImages = []) {
   const model = normalizeModelValue("image", configNode.data.model) || getDefaultModel("image");
   const providerId = configNode.data.providerId || "";
-  const size = isGptImage2Model(model)
+  const selectedSize = isGptImage2Model(model)
     ? assertImageConfigSize(configNode)
     : getImageSizeValue(model, configNode.data.size);
+  const gifOutput = isGptImageGifModel(model) && String(configNode.data.outputFormat || "").trim().toLowerCase() === "gif";
+  const gifFrameCount = gifOutput ? normalizeGifFrameCount(configNode.data.frameCount) : 0;
+  const size = gifOutput ? gifSizeForRequest(model, selectedSize, gifFrameCount) : selectedSize;
   const klingParams = getKlingRequestParams(configNode, "image", refImages.length);
 
   if (klingParams) {
@@ -6396,6 +6512,19 @@ function buildImageGenerationBody(configNode, prompt, refImages = []) {
       n: 1,
       ...(quality ? { quality } : {}),
     };
+    const outputFormat = String(configNode.data.outputFormat || "").trim().toLowerCase();
+    if (isGptImageGifModel(model) && outputFormat === "gif") {
+      // GIF frames are packed into a sheet upstream. Let the API choose a
+      // frame size when the selected static-image preset would overflow the
+      // sheet budget; explicit 1K square + 9 frames becomes a 3072x3072
+      // sheet and therefore uses size=auto.
+      body.size = size;
+      body.output_format = "gif";
+      body.frame_count = normalizeGifFrameCount(configNode.data.frameCount);
+      body.frame_duration_ms = normalizeGifFrameDurationMs(configNode.data.frameDurationMs);
+    } else if (isGptImageGifModel(model) && outputFormat === "jpeg") {
+      body.output_format = "jpeg";
+    }
     if (refImages.length) {
       body.image = refImages;
     }
@@ -6415,6 +6544,7 @@ function buildImageGenerationBody(configNode, prompt, refImages = []) {
   const seedreamOptions = window.SeedreamTools?.buildGenerationOptions(model, {
     size: normalizeImageSize(model, size),
     outputFormat: configNode.data.outputFormat,
+    background: configNode.data.background,
     promptOptimization: configNode.data.promptOptimization,
   });
   const body = {
@@ -6431,8 +6561,11 @@ function buildImageGenerationBody(configNode, prompt, refImages = []) {
   return body;
 }
 
-function extractImageSource(payload) {
-  const seedreamItems = window.SeedreamTools?.extractImageItems(payload) || [];
+function extractImageSource(payload, preferredMime = "") {
+  // Seedream's generic extractor assumes every bare base64 payload is PNG.
+  // Skip it when the caller knows the upstream format, otherwise a GIF result
+  // would be persisted and archived with the wrong MIME type.
+  const seedreamItems = preferredMime ? [] : (window.SeedreamTools?.extractImageItems(payload) || []);
   if (seedreamItems[0]?.source) return seedreamItems[0].source;
   const visited = new Set();
   const preferredKeys = ["url", "image_url", "imageUrl", "output_url", "outputUrl", "b64_json", "base64", "image_base64"];
@@ -6440,7 +6573,7 @@ function extractImageSource(payload) {
 
   const scan = (value, hint = "") => {
     if (!value) return "";
-    if (typeof value === "string") return normalizeImageSource(value, hint);
+    if (typeof value === "string") return normalizeImageSource(value, hint, preferredMime);
     if (typeof value !== "object") return "";
     if (visited.has(value)) return "";
     visited.add(value);
@@ -6477,12 +6610,12 @@ function extractImageSource(payload) {
   return scan(payload);
 }
 
-function normalizeImageSource(value, hint = "") {
+function normalizeImageSource(value, hint = "", preferredMime = "") {
   const source = String(value || "").trim();
   if (!source) return "";
   if (/^(https?:\/\/|data:image\/|blob:)/i.test(source)) return source;
   const looksBase64 = /^[A-Za-z0-9+/=\s]+$/.test(source) && (source.length > 200 || /b64|base64/i.test(hint));
-  if (looksBase64) return `data:image/png;base64,${source.replace(/\s/g, "")}`;
+  if (looksBase64) return `data:${preferredMime || "image/png"};base64,${source.replace(/\s/g, "")}`;
   return "";
 }
 
@@ -6586,10 +6719,16 @@ async function generateImage(configId) {
 
   const imgConfigured = hasApiKey("image", config.data.providerId);
   showProcessing(imgConfigured ? "正在调用图像 API..." : "未配置图像 API Key，使用本地模拟生成...");
+  const gifOutput = isGptImageGifModel(config.data.model) && String(config.data.outputFormat || "").toLowerCase() === "gif";
+  const outputMeta = gifOutput ? {
+    outputFormat: "gif",
+    frameCount: normalizeGifFrameCount(config.data.frameCount),
+    frameDurationMs: normalizeGifFrameDurationMs(config.data.frameDurationMs),
+  } : {};
 
   if (!imgConfigured) {
     setTimeout(() => {
-      updateNode(imageId, { loading: false, url: true, model: config.data.model, gradient: generateGradient(prompt || config.data.model), error: "" });
+      updateNode(imageId, { loading: false, url: true, model: config.data.model, gradient: generateGradient(prompt || config.data.model), error: "", ...outputMeta });
       updateNode(configId, { executed: true });
       hideProcessing("图片生成成功（模拟）");
     }, 850);
@@ -6601,7 +6740,7 @@ async function generateImage(configId) {
     const url = isMjImageModel(config.data.model)
       ? await requestMjImageGeneration(config, prompt, refImages)
       : await requestImageGeneration(config, prompt, refImages);
-    updateNode(imageId, { loading: false, url, model: config.data.model, gradient: generateGradient(prompt || config.data.model), error: "" });
+    updateNode(imageId, { loading: false, url, model: config.data.model, gradient: generateGradient(prompt || config.data.model), error: "", ...outputMeta });
     updateNode(configId, { executed: true });
     hideProcessing("图片生成成功");
     void recordProjectHistory({ type: "image", url, prompt, model: config.data.model });
@@ -6632,9 +6771,20 @@ ${outfit ? `服装与道具：${outfit}\n` : ""}${style ? `画面风格：${styl
 画面必须在同一张图中清晰呈现同一个角色的正面、侧面、背面三种标准视图，三个人物等高、站姿自然、间距均匀，脸部、发型、服装、配色、比例和道具在三个视角保持严格一致。使用干净的浅色或白色背景，避免透视夸张、动作遮挡、重复角色、额外人物、文字水印和复杂场景，适合作为后续绘图和建模的角色参考。${extra ? `\n补充要求：${extra}` : ""}`;
 }
 
+function characterEnvironmentInputs(config, refs = getImageReferenceSlots(config.id)) {
+  const isReady = (slot) => typeof slot?.node?.data?.url === "string" && Boolean(slot.node.data.url) && !slot.node.data.loading;
+  const hasCharacter = isReady(refs[0]);
+  const hasEnvironment = isReady(refs[1]);
+  const hasDescription = Boolean(String(config.data.environment || "").trim());
+  const error = !hasCharacter ? "请先连接一张已载入的角色参考图"
+    : !hasEnvironment && !hasDescription ? "请连接第2张环境参考图，或填写环境描述" : "";
+  return { hasCharacter, hasEnvironment, ready: !error, error,
+    hint: error || "第1张图片固定角色外观；第2张提供环境参考，环境描述可留空或补充要求。" };
+}
+
 function characterEnvironmentPrompt(config, referenceCount) {
   const d = config.data || {};
-  const environment = String(d.environment || "").trim();
+  const environment = String(d.environment || "").trim() || (referenceCount > 1 ? "以图片2中的环境为准" : "");
   const interaction = String(d.interaction || "").trim();
   const camera = String(d.camera || "").trim();
   const lighting = String(d.lighting || "").trim();
@@ -6651,13 +6801,12 @@ async function generateCharacterNode(configId, mode) {
   const isTurnaround = mode === "turnaround";
   const slots = getImageReferenceSlots(configId);
   const model = normalizeModelValue("image", config.data.model) || getDefaultModel("image");
-  if (!isTurnaround && !slots[0]?.node?.data?.url) {
-    showToast("请先连接一张角色参考图");
-    return;
-  }
-  if (!isTurnaround && !String(config.data.environment || "").trim()) {
-    showToast("请先填写环境描述");
-    return;
+  if (!isTurnaround) {
+    const inputs = characterEnvironmentInputs(config, slots);
+    if (!inputs.ready) {
+      showToast(inputs.error);
+      return;
+    }
   }
   if (isTurnaround && !String(config.data.characterDescription || "").trim() && !slots.length && !connectedCharacterPrompt(configId)) {
     showToast("请填写角色设定，或连接一张角色参考图");
@@ -8680,6 +8829,7 @@ const activeMediaDownloads = new Set();
 
 function mediaDownloadLabel(node) {
   if (node.type === "audio") return "下载音频";
+  if (node.type === "image" && node.data.outputFormat === "gif") return "下载 GIF";
   return node.type === "image" ? "下载图片" : node.data.directorSource ? "下载预演 MP4" : "下载视频";
 }
 
@@ -9842,7 +9992,122 @@ async function requestExpandImage(config, prompt, compositeDataUrl, size) {
   return persistImageSource(source);
 }
 
-async function requestImageUpscale(config, source, target) {
+const UPSCALE_POLL_MS = 700;
+const UPSCALE_POLL_MAX_FAILURES = 5;
+
+function renderUpscaleJobStatus(data = {}) {
+  const labels = {
+    submitting: "提交任务",
+    connecting: "检查 ComfyUI",
+    starting: "启动 ComfyUI（首次较慢）",
+    uploading: "上传原图",
+    queued: "排队中",
+    running: "执行中",
+    loading_model: "加载放大模型",
+    upscaling: "放大中",
+    saving: "保存结果",
+    downloading: "写入画布",
+    canceling: "正在取消",
+  };
+  const stage = data.upscaleCanceling ? "canceling" : data.upscaleStatus;
+  const position = Number(data.upscaleQueuePosition);
+  const text = stage === "canceling" && data.upscaleCancelWaiting ? "等待原任务结束后取消"
+    : stage === "queued" && position > 0 ? `排队中 · 第 ${position} 位` : labels[stage] || "处理中";
+  const value = Number(data.upscaleProgress?.value), max = Number(data.upscaleProgress?.max);
+  const percent = stage === "upscaling" && max > 0 ? Math.min(100, Math.max(0, Math.round((value / max) * 100))) : null;
+  const startedAt = Number(data.upscaleJob?.startedAt);
+  const elapsed = startedAt > 0 ? `${Math.max(0, Math.round((Date.now() - startedAt) / 1000))} 秒` : "";
+  const detail = [percent === null ? "" : `${percent}%`, elapsed].filter(Boolean).join(" · ");
+  return `<div class="upscale-job" role="status">
+        <div class="upscale-job-row"><span>${text}</span><span>${detail}</span></div>
+        <div class="upscale-progress${percent === null ? " indeterminate" : ""}"><span${percent === null ? "" : ` style="width:${percent}%"`}></span></div>
+      </div>`;
+}
+
+function patchUpscaleJobStatus(configId) {
+  // Progress arrives often: touch only this block so dragging and playing media stay undisturbed.
+  if (typeof document === "undefined") return;
+  const element = document.querySelector(`.node[data-id="${CSS.escape(configId)}"] .upscale-job`);
+  const node = getNode(configId);
+  if (element && node) element.outerHTML = renderUpscaleJobStatus(node.data);
+}
+
+function upscaleJobCleared() {
+  return { upscaleJob: null, upscaleProgress: null, upscaleQueuePosition: null, upscaleCanceling: false, upscaleCancelWaiting: false };
+}
+
+function withoutUpscaleJobState(data) {
+  if (!data?.upscaleJob && !data?.upscaleCanceling) return data;
+  const finished = ["done", "error", "canceled"].includes(data.upscaleStatus);
+  return { ...data, ...upscaleJobCleared(), upscaleStatus: finished ? data.upscaleStatus : "" };
+}
+
+function upscaleInterruption(flag) {
+  return Object.assign(new Error("图像放大已中断"), { [flag]: true });
+}
+
+function assertUpscaleProject(configId, projectId) {
+  if (projectLibrary.activeProjectId !== projectId || getNode(configId)?.type !== "imageUpscale") {
+    throw upscaleInterruption("upscaleDetached");
+  }
+}
+
+function applyUpscaleJobState(configId, job) {
+  const node = getNode(configId);
+  if (!node) return;
+  const previous = node.data.upscaleJob || {};
+  const next = { ...previous, id: job.id, providerId: job.providerId || previous.providerId || "", promptId: job.promptId || previous.promptId || "", startedAt: previous.startedAt || job.createdAt || Date.now() };
+  const fields = { upscaleStatus: job.stage, upscaleProgress: job.progress || null, upscaleQueuePosition: job.queuePosition || null, upscaleCancelWaiting: Boolean(job.cancelWaiting) };
+  if (previous.id !== next.id || previous.promptId !== next.promptId) {
+    // These identify the job after a refresh, so they must reach saved project state.
+    updateNode(configId, { ...fields, upscaleJob: next });
+    return;
+  }
+  Object.assign(node.data, fields);
+  patchUpscaleJobStatus(configId);
+}
+
+function upscaleJobRoute(job, suffix = "") {
+  return `/api/images/upscale/jobs/${encodeURIComponent(job.id)}${suffix}`;
+}
+
+function fetchUpscaleJob(job) {
+  const query = `?providerId=${encodeURIComponent(job.providerId || "")}&promptId=${encodeURIComponent(job.promptId || "")}`;
+  return apiFetch(`${upscaleJobRoute(job)}${query}`, { method: "GET" }).then((data) => data.job);
+}
+
+async function waitForUpscaleJob(configId, initial, projectId = projectLibrary.activeProjectId) {
+  let job = initial, failures = 0;
+  while (job.status === "running") {
+    assertUpscaleProject(configId, projectId);
+    applyUpscaleJobState(configId, job);
+    await new Promise((resolve) => setTimeout(resolve, UPSCALE_POLL_MS));
+    assertUpscaleProject(configId, projectId);
+    const current = getNode(configId);
+    try {
+      job = await fetchUpscaleJob(current.data.upscaleJob);
+      failures = 0;
+    } catch (error) {
+      if (error.status === 404) throw new Error("放大任务已丢失，请重新运行");
+      failures += 1;
+      if (failures >= UPSCALE_POLL_MAX_FAILURES) throw error;
+    }
+  }
+  if (job.status === "canceled") throw upscaleInterruption("upscaleCanceled");
+  if (job.status !== "done") throw new Error(job.error || "ComfyUI 放大失败");
+  assertUpscaleProject(configId, projectId);
+  applyUpscaleJobState(configId, { ...job, stage: "downloading", progress: null });
+  const data = await apiFetch(upscaleJobRoute(job, "/result"), { method: "GET" });
+  assertUpscaleProject(configId, projectId);
+  const sourceUrl = extractImageSource(data);
+  if (!sourceUrl) throw new Error("超分接口未返回可显示的图片地址或 base64 数据");
+  return persistImageSource(sourceUrl);
+}
+
+async function requestImageUpscale(configId, source, target, projectId = projectLibrary.activeProjectId) {
+  assertUpscaleProject(configId, projectId);
+  const config = getNode(configId);
+  updateNode(configId, { upscaleJob: { scale: Number(config.data.scale || 2), width: target.width, height: target.height, model: config.data.model } });
   const data = await apiFetch("/api/images/upscale", {
     method: "POST",
     body: JSON.stringify({
@@ -9855,14 +10120,46 @@ async function requestImageUpscale(config, source, target) {
       outputFormat: config.data.outputFormat || "png",
     }),
   });
+  assertUpscaleProject(configId, projectId);
+  if (data?.job) return waitForUpscaleJob(configId, data.job, projectId);
   const sourceUrl = extractImageSource(data);
   if (!sourceUrl) throw new Error("超分接口未返回可显示的图片地址或 base64 数据");
   return persistImageSource(sourceUrl);
 }
 
+async function settleImageUpscale(configId, run, projectId = projectLibrary.activeProjectId) {
+  try {
+    const { url, scale, width, height, model } = await run();
+    assertUpscaleProject(configId, projectId);
+    const output = findOutputImageNode(configId);
+    if (output) updateNode(output.id, { loading: false, url, model, scale, error: "", gradient: generateGradient(`upscale-${scale}`) });
+    updateNode(configId, { ...upscaleJobCleared(), executed: true, lastTargetWidth: width, lastTargetHeight: height, upscaleStatus: "done" });
+    showToast("图像放大完成");
+    void recordProjectHistory({ type: "image", url, prompt: `[超分 ${scale}x · ${width}x${height}]`, model });
+  } catch (error) {
+    // The project was closed: its node keeps the job and resumes when reopened.
+    if (error.upscaleDetached || projectLibrary.activeProjectId !== projectId || !getNode(configId)) return;
+    const output = findOutputImageNode(configId);
+    if (error.upscaleCanceled) {
+      const hasResult = typeof output?.data.url === "string" && output.data.url;
+      if (output) updateNode(output.id, { loading: false, error: hasResult ? "" : "放大已取消，可重新运行" });
+      updateNode(configId, { ...upscaleJobCleared(), upscaleStatus: "canceled", upscaleError: "" });
+      showToast("已取消图像放大");
+      return;
+    }
+    if (output) updateNode(output.id, { loading: false, error: friendlyImageError(error.message) });
+    updateNode(configId, { ...upscaleJobCleared(), upscaleStatus: "error", upscaleError: friendlyImageError(error.message) });
+    showToast(`图像放大失败：${error.message}`);
+  } finally {
+    activeImageUpscaleRuns.delete(configId);
+    render();
+  }
+}
+
 async function generateImageUpscale(configId) {
   const config = getNode(configId);
   if (!config || config.type !== "imageUpscale" || activeImageUpscaleRuns.has(configId)) return;
+  const projectId = projectLibrary.activeProjectId;
   const slots = getImageReferenceSlots(configId).filter((slot) => slot.node?.type === "image");
   if (slots.length !== 1) {
     showToast(slots.length ? "图像放大只能接入一张原图" : "先连入一张原图");
@@ -9880,12 +10177,12 @@ async function generateImageUpscale(configId) {
   }
 
   activeImageUpscaleRuns.add(configId);
-  updateNode(configId, { executed: false, upscaleError: "" });
-  let imageId = null;
-  const setUpscaleStatus = (status) => updateNode(configId, { upscaleStatus: status });
-  try {
+  updateNode(configId, { ...upscaleJobCleared(), executed: false, upscaleError: "", upscaleStatus: provider?.adapter === "comfyui" ? "submitting" : "running" });
+  await settleImageUpscale(configId, async () => {
     const [source] = await resolveImageReferenceSlots(slots);
+    assertUpscaleProject(configId, projectId);
     const image = await loadImageElement(source);
+    assertUpscaleProject(configId, projectId);
     config.data.sourceWidth = image.naturalWidth;
     config.data.sourceHeight = image.naturalHeight;
     updateNode(configId, { sourceWidth: image.naturalWidth, sourceHeight: image.naturalHeight });
@@ -9893,38 +10190,55 @@ async function generateImageUpscale(configId) {
     if (!target?.valid) throw new Error(target?.error || "目标尺寸无效");
 
     const existing = findOutputImageNode(configId);
-    imageId = existing?.id || null;
-    if (!imageId) {
-      imageId = addNode("image", { x: config.position.x + 390, y: config.position.y }, { label: "放大结果", loading: true, model: config.data.model });
+    if (existing) {
+      updateNode(existing.id, { loading: true, error: "" });
+    } else {
+      const imageId = addNode("image", { x: config.position.x + 390, y: config.position.y }, { label: "放大结果", loading: true, model: config.data.model });
       addEdge(configId, imageId, "output", { label: "放大结果" });
-    } else {
-      updateNode(imageId, { loading: true, error: "" });
     }
-    if (provider?.adapter === "comfyui") {
-      setUpscaleStatus("checking");
-      await apiFetch(`/api/comfyui/test?providerId=${encodeURIComponent(config.data.providerId || "")}`, {
-        method: "POST",
-        body: JSON.stringify({ providerId: config.data.providerId || "" }),
-      });
-      setUpscaleStatus("ready");
-      showProcessing("ComfyUI 已就绪，正在加载放大模型...");
-    } else {
-      showProcessing("正在放大图片...");
-    }
-    setUpscaleStatus("running");
-    const url = await requestImageUpscale(config, source, target);
-    updateNode(imageId, { loading: false, url, model: config.data.model, scale: config.data.scale, error: "", gradient: generateGradient(`upscale-${config.data.scale}`) });
-    updateNode(configId, { executed: true, lastTargetWidth: target.width, lastTargetHeight: target.height, upscaleStatus: "done" });
-    hideProcessing("图像放大完成");
-    void recordProjectHistory({ type: "image", url, prompt: `[超分 ${config.data.scale}x · ${target.width}x${target.height}]`, model: config.data.model });
+    const url = await requestImageUpscale(configId, source, target, projectId);
+    return { url, scale: config.data.scale, width: target.width, height: target.height, model: config.data.model };
+  }, projectId);
+}
+
+async function cancelImageUpscale(configId) {
+  const node = getNode(configId);
+  const job = node?.data.upscaleJob;
+  if (!job?.id || node.data.upscaleCanceling) return;
+  updateNode(configId, { upscaleCanceling: true });
+  try {
+    await apiFetch(upscaleJobRoute(job, "/cancel"), {
+      method: "POST",
+      body: JSON.stringify({ providerId: job.providerId || "", promptId: job.promptId || "" }),
+    });
   } catch (error) {
-    if (imageId) updateNode(imageId, { loading: false, error: friendlyImageError(error.message) });
-    updateNode(configId, { upscaleStatus: "error", upscaleError: friendlyImageError(error.message) });
-    processing.hidden = true;
-    showToast(`图像放大失败：${error.message}`);
-  } finally {
-    activeImageUpscaleRuns.delete(configId);
-    render();
+    updateNode(configId, { upscaleCanceling: false });
+    showToast(`取消失败：${error.message}`);
+  }
+}
+
+async function resumeImageUpscale(configId) {
+  const job = getNode(configId)?.data.upscaleJob;
+  if (!job || activeImageUpscaleRuns.has(configId)) return;
+  const projectId = projectLibrary.activeProjectId;
+  activeImageUpscaleRuns.add(configId);
+  render();
+  await settleImageUpscale(configId, async () => {
+    if (!job.id) throw new Error("上次放大在提交时中断，请重新运行");
+    let current;
+    try {
+      current = await fetchUpscaleJob(job);
+    } catch (error) {
+      throw error.status === 404 ? new Error("放大任务已丢失，请重新运行") : error;
+    }
+    const url = await waitForUpscaleJob(configId, current, projectId);
+    return { url, scale: job.scale, width: job.width, height: job.height, model: job.model };
+  }, projectId);
+}
+
+function resumePendingUpscales() {
+  for (const node of state.nodes) {
+    if (node.type === "imageUpscale" && node.data.upscaleJob) void resumeImageUpscale(node.id);
   }
 }
 
@@ -10021,6 +10335,8 @@ viewport.addEventListener("pointerdown", (event) => {
   if (event.target.closest("[contenteditable='true']")) return;
 
   const interactive = event.target.closest("button, input, textarea, select, a, summary, audio, video");
+  // 节点拖动会 preventDefault；显式转移焦点，避免快捷键仍发给上次编辑的文本框。
+  if (!interactive) viewport.focus({ preventScroll: true });
   const resizeHandle = event.target.closest(".node-resize-handle");
   if (resizeHandle) {
     event.preventDefault();
@@ -10485,9 +10801,12 @@ document.addEventListener("drop", async (event) => {
   else await importProjectFile(file);
 });
 
+document.addEventListener("copy", copySelectedNodes);
+
 document.addEventListener("paste", async (event) => {
-  if (!projectHome.hidden) return;
+  if (event.defaultPrevented || !projectHome.hidden || appShell.hidden || activeModel3dEditor) return;
   if (isTypingTarget(event.target)) return;
+  if (pasteCopiedNodes(event)) return;
   const items = event.clipboardData?.items;
   if (!items) return;
   let imageFile = null;
@@ -10619,6 +10938,7 @@ document.addEventListener("click", async (event) => {
     if (nodeAction === "generate-template-image") generateTemplateImage(id);
     if (nodeAction === "generate-expand") generateImageExpand(id);
     if (nodeAction === "generate-upscale") generateImageUpscale(id);
+    if (nodeAction === "cancel-upscale") cancelImageUpscale(id);
     if (nodeAction === "generate-faceswap") generateFaceSwap(id);
     if (nodeAction === "generate-style-transfer") generateStyleTransfer(id);
     if (nodeAction === "generate-material-transfer") generateMaterialTransfer(id);
@@ -10696,6 +11016,11 @@ document.addEventListener("click", async (event) => {
   }
 
   if (!action) return;
+  if (action === "pose-gallery") {
+    nodeMenu.hidden = true;
+    window.PoseGallery.open(canvasCasesBridge);
+    return;
+  }
   if (action === "canvas-cases" || action === "export-canvas-media") {
     nodeMenu.hidden = true;
     window.CanvasCasesUI.open(canvasCasesBridge, action === "export-canvas-media" ? "export" : "product");
@@ -10831,6 +11156,9 @@ function syncNodeFieldControl(control) {
   } else {
     node.data[field] = value;
   }
+  if (node.type === "imageConfig" && ["outputFormat", "background", "frameCount", "frameDurationMs"].includes(field)) {
+    normalizeImageConfigGifState(node);
+  }
   if (field === "model" && ["imageConfig", "characterTurnaroundConfig", "characterEnvironmentConfig"].includes(node.type)) {
     if (isMjImageModel(node.data.model)) {
       node.data.mjAr = node.data.mjAr || "1:1";
@@ -10839,6 +11167,7 @@ function syncNodeFieldControl(control) {
     } else {
       node.data.size = getImageSizeValue(node.data.model, node.data.size);
     }
+    if (node.type === "imageConfig") normalizeImageConfigGifState(node);
   }
   if (field === "model" && ["styleTransferConfig", "materialTransferConfig", "productBackgroundConfig", "characterTurnaroundConfig", "characterEnvironmentConfig"].includes(node.type)) {
     if (["materialTransferConfig", "productBackgroundConfig"].includes(node.type)) {
@@ -10949,8 +11278,13 @@ function refreshCharacterNodeActionState(nodeEl, node) {
     button.disabled = !ready;
     return;
   }
-  const ready = Boolean(refs[0]?.node?.data?.url) && Boolean(String(node.data.environment || "").trim());
+  const { ready, hint } = characterEnvironmentInputs(node, refs);
   button.disabled = !ready;
+  const hintEl = nodeEl.querySelector("[data-character-environment-hint]");
+  if (hintEl) {
+    hintEl.className = ready ? "node-tip" : "node-inline-error";
+    hintEl.textContent = hint;
+  }
 }
 
 

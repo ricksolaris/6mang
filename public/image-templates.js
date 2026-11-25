@@ -12,6 +12,13 @@
 // wiki 卡：topics/midjourney/gpt-image-2-application-matrix-hub.md
 
 (function () {
+  // Standalone clients may choose an output aspect without changing canvas defaults.
+  function frame(ctx, ratio, direction) {
+    const chosen = /^\d+:\d+$/.test(ctx?.aspectRatio || "") ? ctx.aspectRatio : "";
+    if (!chosen) return { ratio, direction };
+    const [w, h] = chosen.split(":").map(Number);
+    return { ratio: chosen, direction: w === h ? "方形" : w > h ? "横版" : "竖版" };
+  }
   // 列表型字段拆分（顿号 / 逗号 / 换行 / 分号 / 竖线）
   function splitList(s) {
     if (!s) return [];
@@ -81,7 +88,7 @@
 
     return `请为品牌【${brandName}】、类目为【${categoryLabel}】创作一张高审美、高完成度的「品牌包装系统展示图」。这不是普通电商白底图，也不是单一产品图，而是一张具有品牌提案感、视觉识别系统感和商业摄影质感的包装家族陈列效果图。画面需要体现"同一品牌在多个包装载体上的统一落地"，呈现一个成熟消费品牌的完整包装系统。
 
-【画幅要求】整体必须为固定 4:5 的竖版海报构图，画面方向明确为纵向，禁止生成横版构图、宽幅桌面陈列或过于分散的横向展示。整体构图需符合海报阅读逻辑：上方保留呼吸感，中部为品牌包装系统的主要视觉焦点，下方安排辅助包装、标签和产品本体，整体重心集中，适合直接作为品牌展示海报发布。
+【画幅要求】${ctx?.aspectRatio ? `整体必须采用 ${frame(ctx).ratio} 的${frame(ctx).direction}构图，围绕所选画幅组织陈列与留白。` : "整体必须为固定 4:5 的竖版海报构图，画面方向明确为纵向，禁止生成横版构图、宽幅桌面陈列或过于分散的横向展示。"}整体构图需符合海报阅读逻辑：上方保留呼吸感，中部为品牌包装系统的主要视觉焦点，下方安排辅助包装、标签和产品本体，整体重心集中，适合直接作为品牌展示海报发布。
 
 【核心要求】根据【${categoryLabel}】自动匹配最合理、最自然的包装组合与产品形态，并围绕【${brandName}】建立统一的品牌视觉系统。画面中应选择少量但有代表性的包装形式，组成一组完整而精炼的品牌包装系统，不追求堆砌数量，而强调主次层级、品牌统一性与陈列美感。
 
@@ -99,7 +106,7 @@
 
 【光影】采用真实商业摄影级光影，可为柔和棚拍光，也可带有轻微方向性的自然侧光。需要有清晰但克制的阴影，以增强立体感、空间感与高级感。整体光线通透、明亮、干净，不要阴暗，不要廉价感，不要杂乱背景。
 
-【最终效果】最终画面应像一个成熟品牌的包装系统展示海报、包装家族提案图或品牌视觉落地效果图，而不是零散商品拼图。重点突出：固定 4:5 竖版海报感、品牌统一性、包装家族完整性、商业摄影感、设计提案感、类目适配性，以及高级审美与视觉完成度。${
+【最终效果】最终画面应像一个成熟品牌的包装系统展示海报、包装家族提案图或品牌视觉落地效果图，而不是零散商品拼图。重点突出：固定 ${frame(ctx, "4:5", "竖版").ratio} ${frame(ctx, "4:5", "竖版").direction}海报感、品牌统一性、包装家族完整性、商业摄影感、设计提案感、类目适配性，以及高级审美与视觉完成度。${
       extra ? `\n\n【额外补充】${extra}` : ""
     }`;
   }
@@ -150,7 +157,7 @@
 辅助短句：${auxLine}
 主题方向：${theme}
 ${colorLine}
-画幅比例：3:4 竖版
+画幅比例：${frame(ctx, "3:4", "竖版").ratio} ${frame(ctx, "3:4", "竖版").direction}
 
 【产品内容】
 主推产品：${String(d.mainProduct || "").trim()}
@@ -166,7 +173,7 @@ ${promoLine}
 
 【画面形式】这是一张"门店异形展架 / 立牌"的完整设计，不是普通矩形海报。整体应采用明显的"不规则异形裁切轮廓"，有完整外边缘，边缘可带白色或浅色描边，具有真实门店物料感。立牌应有明确底座，整体像可落地摆放的 KT 板 / 泡沫板 / 亚克力 / 写真喷绘展架成品。
 
-【构图结构】竖版、中心聚焦、信息分层清楚：①顶部放超大主标题，醒目、有冲击力、有餐饮 POP 招贴感，字体可厚重 / 手写感 / 招贴感 / 潮流感但要清晰易读，是第一视觉焦点；②中部核心区放最大的主推产品作为主视觉主体，最大、最饱满、最诱人，围绕它搭配 2-5 个辅助产品形成层次，主次分明；③周边信息区在产品四周加入少量标签、推荐标、贴纸框、手写箭头、卖点说明、小气泡标签，做到"热闹但不乱"；④底部促销区放价格 / 套餐 / 活动信息，价格数字相对突出、易读。
+【构图结构】${frame(ctx, "3:4", "竖版").direction}、中心聚焦、信息分层清楚：①顶部放超大主标题，醒目、有冲击力、有餐饮 POP 招贴感，字体可厚重 / 手写感 / 招贴感 / 潮流感但要清晰易读，是第一视觉焦点；②中部核心区放最大的主推产品作为主视觉主体，最大、最饱满、最诱人，围绕它搭配 2-5 个辅助产品形成层次，主次分明；③周边信息区在产品四周加入少量标签、推荐标、贴纸框、手写箭头、卖点说明、小气泡标签，做到"热闹但不乱"；④底部促销区放价格 / 套餐 / 活动信息，价格数字相对突出、易读。
 
 【视觉风格】"餐饮转化型视觉 + 门店 POP 异形立牌"：强调食欲感、信息可读性、商业落地感、门店物料感、异形轮廓感。不是极简杂志海报，不是电商详情页，也不是纯平面插画海报。
 
@@ -268,10 +275,10 @@ Make the aspect ratio 4:3`;
 点缀色：${accentColor}
 空间风格方向：${spaceStyle}
 主要材质：${materials}
-画幅比例：3:4 竖版长图
+画幅比例：${frame(ctx, "3:4", "竖版").ratio} ${frame(ctx, "3:4", "竖版").direction}长图
 
 【核心输出形式】
-这是一张竖版长图，同一张图中展示"同一个展位方案"的两个视角，上下排布：
+这是一张${frame(ctx, "3:4", "竖版").direction}长图，同一张图中展示"同一个展位方案"的两个视角，上下排布：
 - 上半部分：偏正面的主视角，重点展示品牌门头、主入口、前台、主视觉背景墙
 - 下半部分：偏斜角的透视视角，重点展示侧面结构、内部陈列、动线和空间纵深
 注意：上下两部分必须是同一个展位，只是观察视角不同，不能生成成两个不同方案。
@@ -329,7 +336,7 @@ Make the aspect ratio 4:3`;
 不要直接复制任何真实品牌或参考图中的现有品牌内容
 
 【最终效果】
-最终输出应是一张完整、专业、统一、可落地的品牌展位空间提案图：同一张竖版长图中，上下展示同一个展位的两个不同视角，上图偏正面，下图偏斜角，整体具有强品牌识别、空间设计感和商业提案感。`;
+最终输出应是一张完整、专业、统一、可落地的品牌展位空间提案图：同一张${frame(ctx, "3:4", "竖版").direction}长图中，上下展示同一个展位的两个不同视角，上图偏正面，下图偏斜角，整体具有强品牌识别、空间设计感和商业提案感。`;
   }
 
   // ============ 5. 轻盈手札海报（MrLarus #11 / 3:4）============
@@ -360,7 +367,7 @@ Make the aspect ratio 4:3`;
       ? `主色调：${(d.mainColor || "").trim() || "由模型自动"}；辅助色：${(d.assistColor || "").trim() || "由模型自动"}`
       : "主色调 / 辅助色：由模型根据产品类型与主题自动匹配，整体明亮、轻盈、低压迫感、清爽，不要厚重，不要脏灰，不要高饱和廉价感";
 
-    return `${refPrefix(ctx, "产品主视觉以参考图中的真实产品为准，保持其真实外观、颜色与质感")}请生成一张竖版 3:4 的「轻盈手札产品海报」。
+    return `${refPrefix(ctx, "产品主视觉以参考图中的真实产品为准，保持其真实外观、颜色与质感")}请生成一张${frame(ctx, "3:4", "竖版").direction} ${frame(ctx, "3:4", "竖版").ratio} 的「轻盈手札产品海报」。
 
 【品牌信息】
 品牌名：${String(d.brandName || "").trim()}
@@ -410,7 +417,7 @@ ${colorLine}
 底部：极简辅助说明、小图标、轻标签
 
 【构图要求】
-整体采用竖版 3:4，居中构图或中下重心构图。
+整体采用${frame(ctx, "3:4", "竖版").direction} ${frame(ctx, "3:4", "竖版").ratio}，居中构图或中下重心构图。
 画面主视觉要稳定，文字与注释围绕主体展开。
 阅读路径清晰：品牌 → 主标题 → 产品 → 注释 → 底部信息
 信息量中等偏丰富，但画面仍要干净，不要堆满。
@@ -427,7 +434,7 @@ ${colorLine}
 
 【基础设定】
 主题：${String(d.topic || "").trim()}
-画幅比例：【4:3 横版】
+画幅比例：【${frame(ctx, "4:3", "横版").ratio} ${frame(ctx, "4:3", "横版").direction}】
 主色调：【${mainColor}】
 风格方向：【${styleDir}】
 
@@ -469,7 +476,7 @@ ${colorLine}
 7. 收尾区：让导览 IP 做简短总结或引导
 
 【构图要求】
-画面采用 4:3 横版构图，整体像一本高质量儿童科普绘本的跨页，也像一张儿童科技馆导览图。画面需要有清晰的视觉重心：大型主场景占据主要空间，导览路线贯穿画面，知识模块自然分布在周围。信息丰富但不能杂乱，阅读路径要顺畅。
+画面采用 ${frame(ctx, "4:3", "横版").ratio} ${frame(ctx, "4:3", "横版").direction}构图，整体像一本高质量儿童科普绘本的跨页，也像一张儿童科技馆导览图。画面需要有清晰的视觉重心：大型主场景占据主要空间，导览路线贯穿画面，知识模块自然分布在周围。信息丰富但不能杂乱，阅读路径要顺畅。
 
 【视觉风格】
 整体采用现代儿童科普绘本风格：
@@ -506,7 +513,7 @@ ${colorLine}
       ? `【参考图合同】已提供参考图。只把其中与本任务相符的人物身份、服装、品牌视觉或互动道具作为真实视觉锚点；保持可识别特征、颜色、材质和结构，不照搬无关背景，也不要额外复制参考图中的人物或物体。\n\n`
       : "";
 
-    return `${referenceContract}请为【${brandEvent}】创作一张以【${theme}】为主题的干净、全出血编辑宣传海报。画面采用逼真的商业摄影、超大彩色无衬线字体，以及强烈但物理连贯的强迫透视。输出为 2:3 竖版海报，画面延伸到四边，不要边框、留白边或独立底栏。
+    return `${referenceContract}请为【${brandEvent}】创作一张以【${theme}】为主题的干净、全出血编辑宣传海报。画面采用逼真的商业摄影、超大彩色无衬线字体，以及强烈但物理连贯的强迫透视。输出为 ${frame(ctx, "2:3", "竖版").ratio} ${frame(ctx, "2:3", "竖版").direction}海报，画面延伸到四边，不要边框、留白边或独立底栏。
 
 【本次变量】
 - 主题：${theme}
@@ -544,6 +551,70 @@ ${colorLine}
 
 【最终验收】
 第一眼看到【${keyword}】的鲜明色彩和【${prop}】冲向镜头的戏剧张力；第二眼能沿着“身体 → 手臂 → 手 → 物体”确认动作完全连贯；第三眼能读到最少量的品牌 / 事件信息。最终效果大胆、全出血、色彩鲜明、摄影真实、动作可信，适合编辑宣传与社交媒体发布。${extra ? `\n\n【额外补充】${extra}` : ""}`;
+  }
+
+  // ============ 即梦营销工作台复刻方案（图片版）============
+  function marketingReference(d, ctx, role) {
+    return refPrefix(ctx, role || "保留产品的真实外观、颜色、材质和可识别细节");
+  }
+  function buildProductPhotographyPrompt(d, ctx) {
+    const scene = String(d.scene || "高级商业摄影棚").trim();
+    const mood = String(d.mood || "干净、克制、质感").trim();
+    const angle = String(d.angle || "斜侧角").trim();
+    const extra = String(d.extra || "").trim();
+    return `${marketingReference(d, ctx, "商品必须作为画面主角，保持包装文字、轮廓和材质一致")}
+请为真实商品制作一张可用于电商和社交媒体投放的商品摄影图。场景：${scene}；产品视角：${angle}；整体气质：${mood}。使用真实商业摄影、受控阴影、自然接触面和清晰边缘，让商品融入场景但不要改变商品本体。画面构图简洁，主体突出，避免伪文字、额外商品、漂浮、变形、过度反光和廉价电商模板感。输出为${frame(ctx, "4:3", "横版").ratio} ${frame(ctx, "4:3", "横版").direction}。${extra ? `\n补充要求：${extra}` : ""}`;
+  }
+  function buildProductReplacementPrompt(d, ctx) {
+    const scene = String(d.scene || "生活方式场景").trim();
+    const lighting = String(d.lighting || "与原场景一致").trim();
+    const copy = String(d.copy || "").trim();
+    return `${marketingReference(d, ctx, "将参考商品自然放入目标场景，不要替换成其它品牌")}
+请把参考商品替换进【${scene}】中，保持场景原有的镜头、透视、光向、接触阴影和空间关系。商品尺寸合理、落地稳定、边缘清晰，包装和品牌细节保持一致。适合商业广告素材，画面不生成无意义文字或额外商品。光线要求：${lighting}。${copy ? `\n需要保留的短文案：${copy}` : ""}`;
+  }
+  function buildMarketingAdPrompt(d, ctx) {
+    const brand = String(d.brandName || "").trim();
+    const product = String(d.productName || "").trim();
+    const selling = String(d.sellingPoint || "").trim();
+    const headline = String(d.headline || "").trim();
+    const campaign = String(d.campaign || "").trim();
+    return `${marketingReference(d, ctx, "把参考商品作为广告主视觉")}
+请为品牌【${brand}】的产品【${product}】制作一张可投放的营销广告图。核心卖点：${selling || "由画面清楚呈现产品价值"}。主标题：${headline || "不要擅自添加无意义文字"}。活动背景：${campaign || "日常品牌传播"}。设计要有明确的视觉层级：商品、卖点、品牌识别和行动暗示；文字只使用已提供内容，确保可读，不生成伪字。使用真实商业摄影和高完成度广告构图，输出为${frame(ctx, "3:4", "竖版").ratio} ${frame(ctx, "3:4", "竖版").direction}。`;
+  }
+  function buildPosterRemakePrompt(d, ctx) {
+    const brand = String(d.brandName || "").trim();
+    const title = String(d.title || "").trim();
+    const offer = String(d.offer || "").trim();
+    const style = String(d.style || "保留参考海报的版式逻辑，更新为新品牌视觉").trim();
+    return `${marketingReference(d, ctx, "参考图用于提取版式、层级和视觉节奏，不复制无关内容")}
+请制作一张【${brand}】的广告海报同款改版。主标题：${title || "使用清晰、少量的主标题"}；促销或行动信息：${offer || "不额外补写"}；改版方向：${style}。保留参考海报的构图骨架、留白关系、字体层级和视觉节奏，同时替换商品、品牌和文案。不要生成随机字、假 Logo、边框或无关装饰。输出为${frame(ctx, "2:3", "竖版").ratio} ${frame(ctx, "2:3", "竖版").direction}。`;
+  }
+  function buildMultiSizePrompt(d, ctx) {
+    const use = String(d.use || "社交媒体投放").trim();
+    const safe = String(d.safeArea || "保留主体与重要文字的安全边距").trim();
+    return `${marketingReference(d, ctx, "保持原图主体、商品和品牌视觉不变")}
+请把参考素材重排为适合【${use}】的营销画面。目标画幅为${frame(ctx, "1:1", "方形").ratio}，${safe}。允许智能补全画外背景、调整主体位置和文字层级，但不得拉伸商品、裁掉关键细节、制造重复主体或改变品牌文字。输出为干净、可直接发布的商业视觉。`;
+  }
+  function buildImageTranslationPrompt(d, ctx) {
+    const from = String(d.sourceLanguage || "原图语言").trim();
+    const to = String(d.targetLanguage || "中文").trim();
+    const instruction = String(d.instruction || "保持原版式和品牌层级").trim();
+    return `${marketingReference(d, ctx, "保留原商品、人物、版式和品牌识别")}
+请将图片中的营销文字从【${from}】适配为【${to}】。要求：${instruction}；只翻译和重排真实存在的文字，不生成伪字，不修改商品外观，不改变价格、型号或品牌名的语义。保持原图的留白、字体层级和视觉风格，输出为可投放的${frame(ctx, "3:4", "竖版").direction}图。`;
+  }
+  function buildImageRemakePrompt(d, ctx) {
+    const concept = String(d.concept || "").trim();
+    const style = String(d.style || "高级商业视觉").trim();
+    const copy = String(d.copy || "").trim();
+    return `${marketingReference(d, ctx, "参考图只用于提取创意结构和氛围，商品本体以真实参考为准")}
+请围绕创意【${concept || "保留参考图的核心创意"}】重新创作一张营销图片。视觉方向：${style}。需要保留的文案：${copy || "不添加额外文案"}。保留创意关系、主体识别和商业可用性，同时更新场景、构图和材质表现。避免复制随机文字、复杂 UI、额外主体和不连贯的光影。`;
+  }
+  function buildOutfitSwapPrompt(d, ctx) {
+    const outfit = String(d.outfit || "").trim();
+    const audience = String(d.audience || "").trim();
+    const mood = String(d.mood || "自然、可信、商业可用").trim();
+    return `${marketingReference(d, ctx, "保持人物身份、脸部特征、姿态和画面构图稳定")}
+请为人物更换为【${outfit || "新的品牌造型"}】，面向【${audience || "目标消费者"}】。服装、妆容和材质必须贴合身体结构，光影、肤色、手部和发丝自然一致。整体气质：${mood}。不要改变人物身份，不要添加额外人物、错误手指或塑料感皮肤，输出一张可用于品牌社交传播的${frame(ctx, "3:4", "竖版").direction}图。`;
   }
 
   window.IMAGE_TEMPLATES = {
@@ -678,6 +749,121 @@ ${colorLine}
       ],
       defaults: { topic: "", mainColor: "", styleDir: "" },
       build: buildSciencePicturebookPrompt,
+    },
+
+    "product-photography": {
+      label: "AI 商品摄影",
+      size: "1536x1024",
+      referenceHint: "商品图 ○（建议上传 1 张清晰产品图）",
+      referenceActiveHint: "已参考商品 → 保留真实外观、颜色与材质",
+      fields: [
+        { name: "scene", label: "摄影场景", type: "text", required: true, placeholder: "高级商业摄影棚 / 大理石台面 / 夏日户外" },
+        { name: "angle", label: "产品视角", type: "text", optional: true, placeholder: "斜侧角 / 正面 / 俯拍" },
+        { name: "mood", label: "整体气质", type: "text", optional: true, placeholder: "干净、克制、质感" },
+        { name: "extra", label: "补充要求", type: "textarea", optional: true, placeholder: "可留空。例：保留包装上的中文名" },
+      ],
+      defaults: { scene: "高级商业摄影棚", angle: "斜侧角", mood: "干净、克制、质感", extra: "" },
+      build: buildProductPhotographyPrompt,
+    },
+
+    "product-replacement": {
+      label: "商品替换",
+      size: "1536x1024",
+      referenceHint: "商品图 ○（上传要替换进场景的商品）",
+      referenceActiveHint: "已参考商品 → 让商品自然融入目标场景",
+      fields: [
+        { name: "scene", label: "目标场景", type: "text", required: true, placeholder: "厨房台面 / 通勤桌面 / 户外野餐" },
+        { name: "lighting", label: "光线要求", type: "text", optional: true, placeholder: "与原场景一致 / 柔和侧光" },
+        { name: "copy", label: "保留文案", type: "text", optional: true, placeholder: "可留空" },
+      ],
+      defaults: { scene: "生活方式场景", lighting: "与原场景一致", copy: "" },
+      build: buildProductReplacementPrompt,
+    },
+
+    "marketing-ad": {
+      label: "AI 营销广告",
+      size: "1024x1536",
+      referenceHint: "商品图 ○（可上传商品参考图）",
+      referenceActiveHint: "已参考商品 → 广告主视觉以实物为准",
+      fields: [
+        { name: "brandName", label: "品牌名", type: "text", required: true, placeholder: "品牌名" },
+        { name: "productName", label: "产品名", type: "text", required: true, placeholder: "产品 / 套装名称" },
+        { name: "sellingPoint", label: "核心卖点", type: "textarea", required: true, placeholder: "低糖、便携、耐用、快速上手…" },
+        { name: "headline", label: "主标题", type: "text", optional: true, placeholder: "可留空，避免生成伪字" },
+        { name: "campaign", label: "活动背景", type: "text", optional: true, placeholder: "新品上市 / 夏日限定 / 日常传播" },
+      ],
+      defaults: { brandName: "", productName: "", sellingPoint: "", headline: "", campaign: "日常品牌传播" },
+      build: buildMarketingAdPrompt,
+    },
+
+    "poster-remake": {
+      label: "广告海报做同款",
+      size: "1024x1536",
+      referenceHint: "参考海报 ○（建议上传旧海报或版式参考）",
+      referenceActiveHint: "已参考海报 → 保留版式骨架，更新品牌与商品",
+      fields: [
+        { name: "brandName", label: "品牌名", type: "text", required: true, placeholder: "品牌名" },
+        { name: "title", label: "主标题", type: "text", optional: true, placeholder: "可留空" },
+        { name: "offer", label: "促销 / 行动信息", type: "text", optional: true, placeholder: "立即购买 / 新品上市 / 可留空" },
+        { name: "style", label: "改版方向", type: "textarea", optional: true, placeholder: "保留参考海报的版式逻辑，更新为新品牌视觉" },
+      ],
+      defaults: { brandName: "", title: "", offer: "", style: "" },
+      build: buildPosterRemakePrompt,
+    },
+
+    "image-multi-size": {
+      label: "图片多尺寸",
+      size: "1024x1024",
+      referenceHint: "原始图片 ○（保持主体和品牌视觉）",
+      referenceActiveHint: "已参考原图 → 智能重排并补全画外内容",
+      fields: [
+        { name: "use", label: "投放渠道", type: "text", required: true, placeholder: "小红书 / 电商主图 / 信息流广告" },
+        { name: "safeArea", label: "安全区要求", type: "text", optional: true, placeholder: "保留主体与重要文字的安全边距" },
+      ],
+      defaults: { use: "社交媒体投放", safeArea: "保留主体与重要文字的安全边距" },
+      build: buildMultiSizePrompt,
+    },
+
+    "image-translation": {
+      label: "图片多语言",
+      size: "1024x1536",
+      referenceHint: "原始海报 ○（保持商品和版式）",
+      referenceActiveHint: "已参考原图 → 翻译文字并适配排版",
+      fields: [
+        { name: "sourceLanguage", label: "原图语言", type: "text", required: true, placeholder: "中文 / 英文 / 日文" },
+        { name: "targetLanguage", label: "目标语言", type: "text", required: true, placeholder: "英文 / 日文 / 西班牙文" },
+        { name: "instruction", label: "排版要求", type: "textarea", optional: true, placeholder: "保持原版式、品牌名不翻译、价格格式不变…" },
+      ],
+      defaults: { sourceLanguage: "中文", targetLanguage: "英文", instruction: "保持原版式和品牌层级" },
+      build: buildImageTranslationPrompt,
+    },
+
+    "image-remake": {
+      label: "创意图片复刻",
+      size: "1024x1536",
+      referenceHint: "创意参考图 ○（保留核心创意和主体识别）",
+      referenceActiveHint: "已参考创意 → 保留创意关系，更新表达方式",
+      fields: [
+        { name: "concept", label: "创意方向", type: "textarea", required: true, placeholder: "保留原图的漂浮、切片、环绕或对比关系…" },
+        { name: "style", label: "视觉风格", type: "text", optional: true, placeholder: "高级商业视觉 / 清爽社媒风" },
+        { name: "copy", label: "需要保留的文案", type: "text", optional: true, placeholder: "可留空" },
+      ],
+      defaults: { concept: "", style: "高级商业视觉", copy: "" },
+      build: buildImageRemakePrompt,
+    },
+
+    "outfit-swap": {
+      label: "换妆造",
+      size: "1024x1536",
+      referenceHint: "人物或妆造参考图 ○",
+      referenceActiveHint: "已参考人物 / 妆造 → 保持身份与脸部特征稳定",
+      fields: [
+        { name: "outfit", label: "目标妆造", type: "textarea", required: true, placeholder: "轻奢通勤 / 户外机能 / 节日妆容" },
+        { name: "audience", label: "目标人群", type: "text", optional: true, placeholder: "年轻女性 / 潮流消费者" },
+        { name: "mood", label: "整体气质", type: "text", optional: true, placeholder: "自然、可信、商业可用" },
+      ],
+      defaults: { outfit: "", audience: "", mood: "自然、可信、商业可用" },
+      build: buildOutfitSwapPrompt,
     },
   };
 })();

@@ -16,6 +16,7 @@ function harness(provider, config) {
     getNode: (id) => id === config?.id ? config : null,
     getKlingRequestParams: () => null,
     isMjImageModel: () => false,
+    clamp: (value, min, max) => Math.min(max, Math.max(min, value)),
     escapeHtml: (value) => String(value),
     saveState: () => {},
     render: () => {},
@@ -27,6 +28,7 @@ function harness(provider, config) {
     ["const seedreamImageSizes =", "// 3D 取景比例选项"],
     ["function imageSizeForAspect(", "function ratioNumOf("],
     ["function buildImageGenerationBody(", "function extractImageSource("],
+    ["function extractImageSource(", "async function requestVideoCreate("],
     ["function fitUpscaleDimensions(", "function upscaleTargetSize("],
     ["function fitExpandDimensions(", "function expandTargetSize("],
     ["function syncNodeFieldControl(", "function normalizeNodeModelValue("],
@@ -143,6 +145,57 @@ test("both replacement models build OpenAI generation and reference-edit payload
       }
     }
   }
+});
+
+test("GPT Image 2.6 builds GIF output with bounded frame controls", () => {
+  const app = harness(provider());
+  for (const { id: model } of models.MODELS.filter(({ id }) => /gpt-image-2\.6-/.test(id))) {
+    const gif = app.buildImageGenerationBody({ data: {
+      providerId: "chosen", model, quality: "高清画质", size: "2048x1152",
+      outputFormat: "gif", frameCount: 7, frameDurationMs: 230,
+    } }, "make it loop", ["reference"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(gif)), {
+      providerId: "chosen", model, prompt: "make it loop", size: "auto", n: 1,
+      quality: "high", output_format: "gif", frame_count: 7, frame_duration_ms: 230,
+      image: ["reference"],
+    });
+
+    const squareBudget = app.buildImageGenerationBody({ data: {
+      providerId: "chosen", model, quality: "标准画质", size: "1024x1024",
+      outputFormat: "gif", frameCount: 9, frameDurationMs: 200,
+    } }, "square loop", []);
+    assert.equal(squareBudget.size, "auto");
+
+    const landscapeBudget = app.buildImageGenerationBody({ data: {
+      providerId: "chosen", model, quality: "标准画质", size: "1280x720",
+      outputFormat: "gif", frameCount: 9, frameDurationMs: 200,
+    } }, "landscape loop", []);
+    assert.equal(landscapeBudget.size, "1280x720");
+
+    const bounded = app.buildImageGenerationBody({ data: {
+      providerId: "chosen", model, quality: "标准画质", size: "2048x1152",
+      outputFormat: "gif", frameCount: 99, frameDurationMs: 203,
+    } }, "bounded loop", []);
+    assert.equal(bounded.frame_count, 16);
+    assert.equal(bounded.frame_duration_ms, 200);
+  }
+});
+
+test("non-GIF image requests do not receive GIF-only fields", () => {
+  const app = harness(provider());
+  const body = app.buildImageGenerationBody({ data: {
+    providerId: "chosen", model: "gpt-image-2.5-flare", quality: "高清画质", size: "2048x1152",
+    outputFormat: "gif", frameCount: 12, frameDurationMs: 500,
+  } }, "static", []);
+  assert.equal(Object.hasOwn(body, "output_format"), false);
+  assert.equal(Object.hasOwn(body, "frame_count"), false);
+  assert.equal(Object.hasOwn(body, "frame_duration_ms"), false);
+});
+
+test("GIF base64 responses retain the image/gif MIME for preview and history", () => {
+  const app = harness(provider());
+  const source = app.extractImageSource({ data: [{ b64_json: "R0lGODlh" }] }, "image/gif");
+  assert.equal(source, "data:image/gif;base64,R0lGODlh");
 });
 
 test("147 nano banana 2 nodes migrate to the new 2.1 model", () => {

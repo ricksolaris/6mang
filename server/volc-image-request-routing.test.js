@@ -29,6 +29,17 @@ test("Volcengine reference editing remains JSON on images/generations", () => {
   assert.equal(Object.hasOwn(request.payload, "providerId"), false);
 });
 
+test("Seedream 5.5 uses the Volcengine JSON image route", () => {
+  const routing = loadRouting();
+  const request = routing.selectImageUpstreamRequest(
+    { baseUrl: "https://ark.cn-beijing.volces.com/api/v3", defaultModel: "doubao-seedream-5-5-261028" },
+    { model: "doubao-seedream-5-5-261028", prompt: "create", image: ["data:image/png;base64,AAA"], size: "1536x1536" },
+  );
+  assert.equal(request.mode, "json");
+  assert.equal(request.route, "/images/generations");
+  assert.deepEqual(request.payload.image, ["data:image/png;base64,AAA"]);
+});
+
 test("generic providers keep multipart reference editing", () => {
   const routing = loadRouting();
   assert.equal(typeof routing.selectImageUpstreamRequest, "function", "routing selector should be implemented");

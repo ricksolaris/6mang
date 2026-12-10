@@ -2,7 +2,7 @@
 
 画布在本机运行。「图像放大」使用已接入的 Nano Banana 3 Token 云端渠道，默认输出档位为 8K。安装画布只需 Node.js，详见 [图像放大说明](../README.md#图像放大超分辨率)。
 
-本版从 [分支页面](https://github.com/loverelic0-wq/6mang/tree/codex/local-comfyui) 获取，或 [下载本分支 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/codex/local-comfyui.zip)。尚未合并 master，后续更新继续跟踪本分支。社群更新仍查看原 [固定更新帖](https://6mangaigc.com/content/02a77714-0d4d-4911-98d3-b0cf24378c71)。
+`master` 是唯一发布分支。新安装可以从[仓库首页](https://github.com/loverelic0-wq/6mang)获取源码，或[下载最新版 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/master.zip)。发布动态见[社群固定更新帖](https://6mangaigc.com/content/02a77714-0d4d-4911-98d3-b0cf24378c71)。
 
 本说明面向个人电脑本地运行。画布由 Node 服务提供，默认地址为 `http://127.0.0.1:8787`；不要双击根目录 `index.html`，也不需要前端构建。
 
@@ -11,13 +11,13 @@
 先让 Codex 打开你准备安装项目的文件夹；如果已经装过，打开原来的项目文件夹。然后复制下面整个代码块。Codex 无法替你点击的系统安装、密码输入或 OAuth 授权，才需要你亲自完成。
 
 ```text
-请在我的电脑上安装或安全更新 6mang，完成桌面启动入口并检查图像放大的 Banana 3 Token 渠道。仓库 https://github.com/loverelic0-wq/6mang ，发布分支 codex/local-comfyui，ZIP 为 https://github.com/loverelic0-wq/6mang/archive/refs/heads/codex/local-comfyui.zip 。先读取 AGENTS.md、README.md、docs/CODEX-DEPLOY.md、package.json 和 quick-start 脚本，按当前实现执行。
+请在我的电脑上安装或安全更新 6mang，完成桌面启动入口并检查图像放大的 Banana 3 Token 渠道。仓库 https://github.com/loverelic0-wq/6mang ，发布分支 master，ZIP 为 https://github.com/loverelic0-wq/6mang/archive/refs/heads/master.zip 。先读取 AGENTS.md、README.md、docs/CODEX-DEPLOY.md、package.json 和 quick-start 脚本，按当前实现执行。
 
 请先识别 Windows/macOS/Linux、CPU 架构、实际安装目录和桌面目录，以及 Node 的版本、绝对路径和来源（官方安装包/Homebrew/nvm/fnm 等）。路径可能含空格或中文，所有命令和快捷方式都要正确处理。推荐使用与本机系统和架构对应的 Node.js 24 LTS；已有 Node 22.13+ 且兼容也可继续使用。实际执行 node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(':memory:'); db.close(); console.log('SQLite OK')"，不能只看版本号判断。项目没有 npm 依赖和构建步骤，不安装 sqlite、better-sqlite3、Express 等包。
 
-如果尚未安装，用 git clone --branch codex/local-comfyui --single-branch https://github.com/loverelic0-wq/6mang.git；没有 Git 可完整解压本分支 ZIP，不覆盖已有目录。已有 Git 安装先查看状态、origin 和 fetch refspec，保护本地修改、未跟踪文件与未推送提交。在需要时用 git remote set-branches --add origin codex/local-comfyui 加入拉取范围，修复指向已删除分支的失效 refspec，再 git fetch origin --prune、git switch codex/local-comfyui、git pull --ff-only origin codex/local-comfyui。本地还没有该分支时用 git switch --track origin/codex/local-comfyui。不强制 reset、clean 或覆盖个人改动。已有 ZIP 安装先停服务和备份，再更新源码。
+首次安装用 git clone https://github.com/loverelic0-wq/6mang.git，或完整解压 master 的 ZIP。已有 Git 安装先检查工作区、origin、当前分支和 remote.origin.fetch，备份个人改动与本机数据。旧单分支安装按本说明第 6 节把拉取范围从 codex/local-comfyui 改为 master。确认工作区干净、已保留未推送的提交后再切换到 master，使用 --ff-only 更新。已有 ZIP 安装先停服务和备份，再更新源码。
 
-只在 .env 缺失时由 .env.example 创建它。本版默认 HUOBAO_LOCAL_MODE=true，直接进入项目首页，无需登录、注册或管理员密码，不扣画布积分；上游云端 API 仍由我的账号计费。本分支不提供登录和积分界面，false 只兼容旧后端接口。已有 .env 若显式为 false，先查清原有部署用途，说明与本版画布的差异，不直接覆盖。完整保留 .env、.huobao-settings.json、data/、output/ 和浏览器 localStorage/IndexedDB，不输出任何密码、Key、Token。项目 JSON 只保存工作流和素材引用，不是完整素材备份。
+只在 .env 缺失时由 .env.example 创建它。本版默认 HUOBAO_LOCAL_MODE=true，直接进入项目首页，无需登录、注册或管理员密码，不扣画布积分；上游云端 API 仍由我的账号计费。本版不提供登录和积分界面，false 只兼容旧后端接口。已有 .env 若显式为 false，先查清原有部署用途，说明与本版画布的差异，不直接覆盖。完整保留 .env、.huobao-settings.json、data/、output/ 和浏览器 localStorage/IndexedDB，不输出任何密码、Key、Token。项目 JSON 只保存工作流和素材引用，不是完整素材备份。
 
 已有安装沿用原 HOST、PORT 和浏览器地址；全新安装默认 http://127.0.0.1:8787 。先查 8787 是否已经由此项目运行；如果被占用，查清来源，不随意终止进程或换端口。localhost 与 127.0.0.1、不同端口和不同浏览器的数据彼此独立，不能用“清除网站数据”解决丢项目问题。保持本地回环监听，不自动开公网、防火墙入站或云部署。
 
@@ -55,7 +55,7 @@ node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(
 在你选定的安装父目录执行（Windows、macOS、Linux 相同）：
 
 ```bash
-git clone --branch codex/local-comfyui --single-branch https://github.com/loverelic0-wq/6mang.git
+git clone https://github.com/loverelic0-wq/6mang.git
 cd 6mang
 ```
 
@@ -63,7 +63,7 @@ cd 6mang
 
 ### ZIP 下载
 
-下载 [本分支 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/codex/local-comfyui.zip)，完整解压到自己可写的文件夹。进入能同时看到 `package.json`、`server/`、`public/` 和 `quick-start.*` 的那一层。不要在压缩包内直接运行，也不要只复制启动脚本。
+下载 [最新版 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/master.zip)，完整解压到自己可写的文件夹。进入能同时看到 `package.json`、`server/`、`public/` 和 `quick-start.*` 的那一层。不要在压缩包内直接运行，也不要只复制启动脚本。
 
 ### 首次启动前的本机配置
 
@@ -71,7 +71,7 @@ cd 6mang
 
 新安装保留 `HOST=127.0.0.1`、`PORT=8787`、`HUOBAO_LOCAL_MODE=true`，直接进入本地项目，无需设置管理员密码。上游 API Key 在画布右上角「API 设置」中自行填写，不发到聊天或提交到 Git。
 
-`HUOBAO_LOCAL_MODE=false` 仅用于旧账户/积分后端接口兼容；本分支已移除对应前端，不提供登录入口，不作为画布正常安装步骤。如果已有集成仍依赖这些接口，应单独保留其部署与客户端，并配置自己的管理员密码；不要删除旧数据库。默认本地模式不会创建 admin。
+`HUOBAO_LOCAL_MODE=false` 仅用于旧账户/积分后端接口兼容；本版已移除对应前端，不提供登录入口，不作为画布正常安装步骤。如果已有集成仍依赖这些接口，应单独保留其部署与客户端，并配置自己的管理员密码；不要删除旧数据库。默认本地模式不会创建 admin。
 
 ## 4. 三个系统怎样快速启动
 
@@ -193,32 +193,51 @@ ssh -N -L 8787:127.0.0.1:8787 用户名@远程主机
 
 模型接口可用性以你所选渠道的账号权限和实际响应为准；安装成功、节点可见、状态里 Key 已配置都不等于付费生成已经验收。画布积分也不是上游人民币价格。
 
-## 6. 安全更新本分支
+## 6. 更新到正式版
 
-更新前保存工作、停止服务，并完成下节备份。Git 用户先在原项目目录查看状态和来源：
+先保存画布、停止服务并完成第 7 节的备份。Git 用户在原项目目录核对仓库和工作区：
 
 ```bash
-git status --short --branch
 git remote -v
+git status --short --branch
+git branch -vv
 git config --get-all remote.origin.fetch
 ```
 
-确认 `origin` 指向 `https://github.com/loverelic0-wq/6mang.git`（或该仓库对应的 SSH 地址）。若存在本地修改、未跟踪文件、未推送提交，先让 Codex 保留它们并说明处理方法；不要盲目执行重置。工作区适合更新后再运行：
+确认 `origin` 指向 `loverelic0-wq/6mang`。有本地修改时，先备份改过的文件和未跟踪文件，待工作区干净后再切分支。自己的开发提交继续保存在原本地分支上。
+
+**旧单分支安装只需调整一次拉取配置。** 如果上面最后一条命令只列出 `+refs/heads/codex/local-comfyui:refs/remotes/origin/codex/local-comfyui`，执行：
 
 ```bash
-git remote set-branches --add origin codex/local-comfyui
-git fetch origin --prune
-git switch codex/local-comfyui
-git pull --ff-only origin codex/local-comfyui
+git remote set-branches origin master
 ```
 
-`git remote set-branches --add origin codex/local-comfyui` 为只跟踪 master 的克隆追加本分支，不删除本地分支或其他拉取范围；已有对应 refspec 可跳过。如果 fetch 仍引用已经删除的远程分支，先核对并修复失效项，再重新拉取。
+如果只列出通配符 `+refs/heads/*:refs/remotes/origin/*` 或只跟踪 `master`，可直接拉取。如果有多条自定义映射，只对其中确实存在的旧映射执行下列命令，然后在剩余映射未覆盖 `master` 时运行 `git remote set-branches --add origin master`：
 
-如果本地还没有 `codex/local-comfyui`，完成 fetch、确认远程分支存在后，将切换命令换为 `git switch --track origin/codex/local-comfyui`，再 pull。本分支不要自动回到 master。`--ff-only` 失败时请 Codex 检查并保留本地差异，不执行 `reset --hard`。
+```bash
+git config --fixed-value --unset-all remote.origin.fetch "+refs/heads/codex/local-comfyui:refs/remotes/origin/codex/local-comfyui"
+```
+
+拉取正式版并检查当前分支的独有提交：
+
+```bash
+git fetch origin
+git log --oneline origin/master..HEAD
+```
+
+若有输出，记下当前本地分支名，保留它及其中的提交。若这些修改需要继续运行，先检查如何合入新版。切回正式版时，若本地已有 `master`，执行 `git switch master`；若没有，执行 `git switch --track origin/master`。切换成功后执行：
+
+```bash
+git branch --set-upstream-to=origin/master master
+git merge --ff-only origin/master
+git status --short --branch
+```
+
+如果不能快进，保留两边的提交并检查分歧。以后在 `master` 上用 `git pull --ff-only` 接收更新。
 
 ZIP 用户下载并解压到临时新目录，确认内容完整，再在服务已停止且备份完成的前提下更新原安装中的源码。**保留原 `.env`、`.huobao-settings.json`、`data/`、`output/`，不能拿新包覆盖它们。** 如改用新的安装目录，应先复制自己的运行数据并更新桌面快捷方式指向；保留原安装备份，直到确认旧项目、素材与设置可用。
 
-更新后使用同一快捷方式启动，访问原浏览器和地址并刷新，保留站点数据和已保存的渠道配置。已安装的发布版本继续跟踪 `codex/local-comfyui`。
+更新后使用同一快捷方式启动，访问原浏览器和地址并刷新，保留站点数据和已保存的渠道配置。
 
 ## 7. 数据在哪里，怎样备份
 

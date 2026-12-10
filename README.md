@@ -12,10 +12,10 @@
 
 ## 下载最新版本
 
-**本版本使用独立分支 `codex/local-comfyui`，尚未合并 `master`。** 仓库默认首页或旧的 master 下载链接不会下载到这个版本。
+`master` 是 6mang 的唯一发布分支，仓库首页和 ZIP 都提供当前画布。
 
-- 不熟悉 Git：点击 **[下载本分支 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/codex/local-comfyui.zip)**，解压后按下面步骤启动。
-- 使用 Git：运行 `git clone --branch codex/local-comfyui --single-branch https://github.com/loverelic0-wq/6mang.git`，进入 `6mang` 目录即可。
+- [下载最新版 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/master.zip)，解压后按下方步骤启动。
+- 使用 Git 可运行 `git clone https://github.com/loverelic0-wq/6mang.git`，然后进入 `6mang` 目录。
 
 本版提供本地单用户模式（免登录、无画布积分）、图像放大、六类「创作案例」和素材批量 ZIP 导出。创作案例的入口和操作见 [使用说明](docs/canvas-cases.md)。实际云端调用由对应的上游账号计费。
 
@@ -54,7 +54,7 @@
 node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(':memory:'); db.close(); console.log('SQLite OK')"
 ```
 
-**首次启动前**，仅在 `.env` 缺失时复制 `.env.example` 为 `.env`。保持 `HUOBAO_LOCAL_MODE=true`，直接进入项目管理，不需要登录注册，也不会创建 `admin` 或扣除画布积分。本分支已移除登录和积分界面；`false` 仅供旧账户/计费后端接口兼容，不是本版画布的正常启动方式。
+**首次启动前**，仅在 `.env` 缺失时复制 `.env.example` 为 `.env`。保持 `HUOBAO_LOCAL_MODE=true`，直接进入项目管理，不需要登录注册，也不会创建 `admin` 或扣除画布积分。本版已移除登录和积分界面；`false` 仅供旧账户/计费后端接口兼容，不是本版画布的正常启动方式。
 
 | 系统 | 快速启动 | 桌面快捷启动 |
 | --- | --- | --- |
@@ -68,18 +68,14 @@ node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(
 
 ## 更新已有安装
 
-先保存工作、停止服务并备份。Git 用户在原项目目录先运行 `git status --short --branch`、`git remote -v` 和 `git config --get-all remote.origin.fetch`，确认 `origin` 是本仓库，并保护本地修改、未跟踪文件和未推送提交，再执行：
+先保存画布、停止服务并备份本机配置和素材。已经跟踪 `master` 的 Git 安装，在原项目目录确认工作区干净后更新：
 
 ```bash
-git remote set-branches --add origin codex/local-comfyui
-git fetch origin --prune
-git switch codex/local-comfyui
-git pull --ff-only origin codex/local-comfyui
+git status --short --branch
+git pull --ff-only origin master
 ```
 
-第一条把本分支加入拉取范围，适用于过去用 `--single-branch` 克隆 master 的安装；已有此 refspec 可跳过。若本地尚无该分支，在 `fetch` 成功后将切换命令换为 `git switch --track origin/codex/local-comfyui`。若旧配置还引用已删除的远程分支，先修正失效的 fetch refspec。
-
-完成后重启服务，在原浏览器和地址刷新页面。本版以后继续更新 `codex/local-comfyui`；切分支冲突或无法快进时先检查原因，不使用 `reset --hard` 或 `git clean` 覆盖个人改动。详见 [完整更新步骤](docs/CODEX-DEPLOY.md#6-安全更新本分支)。
+原来安装 `codex/local-comfyui` 的用户只需迁移一次。部署说明第 6 节给出了单分支克隆的拉取配置、切换 `master` 及保留本地提交的步骤。更新完成后用原来的快捷方式、浏览器和地址打开画布。[迁移与更新步骤](docs/CODEX-DEPLOY.md#6-更新到正式版)
 
 ZIP 用户从固定链接重新下载，解压检查后更新源码，完整保留本机 `.env`、`.huobao-settings.json`、`data/` 和 `output/`。浏览器项目可额外「导出 JSON」，但它主要保存工作流与素材引用，**不是包含全部图片、视频、图层和 3D 模型的完整素材包**；还需保留原浏览器 localStorage/IndexedDB 和原始素材。`localhost`、`127.0.0.1`、不同端口属于不同数据来源，更新时不要随意换地址或清除网站数据。详见 [数据与备份](docs/CODEX-DEPLOY.md#7-数据在哪里怎样备份)。
 

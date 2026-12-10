@@ -5,12 +5,13 @@ const vm = require("node:vm");
 
 const models = require("../public/gpt-image-models");
 const sizes = require("../public/gpt-image-2-sizes");
+const nanoBanana3 = require("../public/nano-banana-3");
 const source = fs.readFileSync(require.resolve("../public/app.js"), "utf8");
 
 // 执行真实前端函数，只替换 DOM、持久化和可灵边界，不访问画布数据或上游。
 function harness(provider, config) {
   const context = vm.createContext({
-    window: { GptImageModels: models, GptImage2Sizes: sizes },
+    window: { GptImageModels: models, GptImage2Sizes: sizes, NanoBanana3: nanoBanana3 },
     backendConfig: { providers: { image: { default: "chosen", items: { chosen: provider } } } },
     modelDefaults: {},
     getNode: (id) => id === config?.id ? config : null,
@@ -29,7 +30,7 @@ function harness(provider, config) {
     ["function imageSizeForAspect(", "function ratioNumOf("],
     ["function buildImageGenerationBody(", "function extractImageSource("],
     ["function extractImageSource(", "async function requestVideoCreate("],
-    ["function fitUpscaleDimensions(", "function upscaleTargetSize("],
+    ["function supportsUpscaleModel(", "function upscaleTargetSize("],
     ["function fitExpandDimensions(", "function expandTargetSize("],
     ["function syncNodeFieldControl(", "function normalizeNodeModelValue("],
   ]) {
@@ -65,23 +66,19 @@ test("old 147 canvas nodes adopt the replacement before provider lookup", () => 
   }
 });
 
-test("upscale dimensions preserve ratio and apply scale, edge, pixel, and model limits", () => {
-  const app = harness(provider());
-  const exact = app.fitUpscaleDimensions(1001, 667, 2, { maxEdge: 4096, maxPixels: 0 });
-  assert.deepEqual(JSON.parse(JSON.stringify(exact)), {
-    valid: true, width: 2002, height: 1334, limited: false, error: "",
-  });
-  const edgeLimited = app.fitUpscaleDimensions(1200, 800, 4, { maxScale: 4, maxEdge: 4096, maxPixels: 0 });
-  assert.deepEqual([edgeLimited.valid, edgeLimited.width, edgeLimited.height, edgeLimited.limited], [true, 4096, 2731, true]);
-  const pixelLimited = app.fitUpscaleDimensions(3000, 2000, 4, { maxEdge: 8192, maxPixels: 8_000_000 });
-  assert.equal(pixelLimited.valid, true);
-  assert.equal(pixelLimited.limited, true);
-  assert.ok(pixelLimited.width * pixelLimited.height <= 8_000_000);
-  assert.ok(Math.abs(pixelLimited.width / pixelLimited.height - 1.5) < 0.002);
-  assert.deepEqual(JSON.parse(JSON.stringify(app.fitUpscaleDimensions(100, 80, 4, { maxScale: 2 }))), {
-    valid: false, width: 0, height: 0, limited: false, error: "当前模型最多支持 2x 放大",
-  });
-  assert.equal(app.fitUpscaleDimensions(0, 80, 2, {}).valid, false);
+test("Banana upscale uses the selected tier and nearest supported source aspect", () => {
+  for (const [w, h, tier, expected] of [
+    [640, 360, "8K", "10880x6120"], [93, 65, "4K", "4992x3328"],
+    [64, 96, "2K", "1664x2496"], [40, 320, "8K", "2816x22528"], [400, 400, "1K", "1024x1024"],
+  ]) {
+    const target = nanoBanana3.upscaleTarget(w, h, tier);
+    assert.equal(target.valid, true);
+    assert.equal(target.size, expected);
+    assert.deepEqual(nanoBanana3.resolveImageConfig(target.size), { imageSize: tier, aspectRatio: target.aspectRatio });
+  }
+  assert.equal(nanoBanana3.upscaleTarget(480, 360).imageSize, "8K");
+  assert.equal(nanoBanana3.upscaleTarget(0, 360).valid, false);
+  assert.equal(nanoBanana3.upscaleTarget(480, 360, "16K").valid, false);
 });
 
 test("node migration preserves other providers and an explicitly retained legacy model", () => {
@@ -114,20 +111,34 @@ test("old nodes without a provider keep a channel that still declares their mode
   assert.equal(explicit147Node.data.providerId, "chosen");
 });
 
-test("new upscale nodes prefer the configured local ComfyUI provider", () => {
+test("new and saved local upscale nodes select a configured Banana 3 Token channel only", () => {
   const app = harness(provider());
-  app.backendConfig.providers.image.items.comfyui = {
-    adapter: "comfyui",
-    baseUrl: "http://127.0.0.1:8188",
-    defaultModel: "comfyui-upscale",
-    models: [{ id: "comfyui-upscale", label: "ComfyUI 放大", capabilities: ["upscale"] }],
-  };
-  const defaults = app.getDefaultUpscaleProviderAndModel();
-  assert.deepEqual(JSON.parse(JSON.stringify(defaults)), { providerId: "comfyui", model: "comfyui-upscale" });
-  const node = { type: "imageUpscale", data: {} };
-  app.ensureNodeProvider(node);
-  assert.equal(node.data.providerId, "comfyui");
-  assert.equal(node.data.model, "comfyui-upscale");
+  const group = app.backendConfig.providers.image;
+  const token = nanoBanana3.TOKEN_MODEL;
+  const banana = { ...provider(), models: [{ id: token }], configured: true };
+  group.items.local = { adapter: "comfyui", configured: true,
+    models: [{ id: "RealESRGAN", capabilities: ["upscale"] }] };
+  group.items.standardBanana = { ...banana, models: [{ id: "gemini-nano-banana-3" }] };
+  group.items.unconfigured = { ...banana, configured: false };
+  group.items.separate = banana;
+  for (const data of [{}, { providerId: "local", model: "RealESRGAN", scale: 4 }]) {
+    const node = { type: "imageUpscale", data };
+    app.ensureNodeProvider(node);
+    assert.equal(data.providerId, "separate");
+    assert.equal(data.model, token);
+    assert.equal(data.upscaleTier, "8K");
+  }
+  assert.equal(group.default, "chosen");
+  const job = { id: "old-job-id", providerId: "local", promptId: "existing-prompt" };
+  const running = { type: "imageUpscale", data: { providerId: "local", model: "RealESRGAN", upscaleJob: job } };
+  app.ensureNodeProvider(running);
+  assert.equal(running.data.providerId, "local");
+  assert.equal(running.data.upscaleJob, job);
+  delete group.items.separate;
+  delete group.items.unconfigured;
+  const unavailable = app.getDefaultUpscaleProviderAndModel();
+  assert.equal(unavailable.providerId, "");
+  assert.equal(unavailable.model, token);
 });
 
 test("both replacement models build OpenAI generation and reference-edit payloads", () => {
@@ -222,6 +233,81 @@ test("147 nano banana 2 nodes migrate to the new 2.1 model", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(body)), {
     providerId: "chosen", model: models.NANO_BANANA_21_MODEL, prompt: "test prompt", size: "2048x1152", n: 1, quality: "high",
   });
+});
+
+test("147 nano banana providers keep an explicitly configured Banana 3 model without adding Token", () => {
+  const bananaProvider = {
+    baseUrl: "https://147ai.com/v1",
+    defaultModel: "gemini-3-pro-image-preview",
+    models: [
+      { id: "gemini-3-pro-image-preview", label: "nano banana pro" },
+      { id: models.NANO_BANANA_21_MODEL, label: "nano banana 2.1" },
+      { id: models.NANO_BANANA_3_MODEL, label: "nano banana 3" },
+    ],
+  };
+  const app = harness(bananaProvider);
+  const node = { type: "imageConfig", data: { providerId: "chosen", model: models.NANO_BANANA_3_MODEL } };
+  app.ensureNodeProvider(node);
+  assert.equal(node.data.model, models.NANO_BANANA_3_MODEL);
+  assert.equal(bananaProvider.defaultModel, "gemini-3-pro-image-preview");
+  assert.equal(bananaProvider.models.filter(({ id }) => id === models.NANO_BANANA_3_MODEL).length, 1);
+  models.migrateNanoBananaProvider(bananaProvider);
+  assert.equal(bananaProvider.models.filter(({ id }) => id === models.NANO_BANANA_3_MODEL).length, 1);
+  assert.equal(bananaProvider.models.some(({ id }) => id === models.NANO_BANANA_3_TOKEN_MODEL), false);
+  const otherProvider = { baseUrl: "https://example.com/v1", models: [{ id: "gemini-3-pro-image-preview" }] };
+  models.migrateNanoBananaProvider(otherProvider);
+  assert.equal(otherProvider.models.length, 1);
+});
+
+test("existing banana nodes follow explicitly configured model groups", () => {
+  const baseUrl = "https://147ai.com/v1";
+  const oldModels = ["gemini-3-pro-image-preview", models.NANO_BANANA_21_MODEL];
+  const token = models.NANO_BANANA_3_TOKEN_MODEL;
+  const oldProvider = {
+    baseUrl, defaultModel: oldModels[0], models: oldModels.map((id) => ({ id })),
+  };
+  const app = harness(oldProvider);
+  const tokenProvider = { baseUrl, autoAddNanoBanana3: false, defaultModel: token, models: [{ id: token }] };
+  app.backendConfig.providers.image.items.token = tokenProvider;
+
+  const tokenNode = { type: "imageConfig", data: { providerId: "chosen", model: token, size: "8192x8192" } };
+  app.ensureNodeProvider(tokenNode);
+  assert.deepEqual(tokenNode.data, { providerId: "token", model: token, size: "8192x8192" });
+  app.ensureNodeProvider(tokenNode);
+  assert.equal(app.buildImageGenerationBody(tokenNode, "test prompt", []).providerId, "token");
+
+  for (const model of oldModels) {
+    const node = { type: "imageConfig", data: { providerId: "chosen", model } };
+    app.ensureNodeProvider(node);
+    assert.deepEqual(node.data, { providerId: "chosen", model });
+  }
+  assert.deepEqual(oldProvider.models.map(({ id }) => id), oldModels);
+  assert.deepEqual(tokenProvider.models.map(({ id }) => id), [token]);
+});
+
+test("nano banana 3 token offers 1K-8K sizes and sends the chosen size", () => {
+  const model = models.NANO_BANANA_3_TOKEN_MODEL;
+  const app = harness({ baseUrl: "https://147ai.com/v1", defaultModel: model, models: [{ id: model, label: "nano banana 3 Token" }] });
+  const options = app.imageSizeOptions(model);
+  assert.equal(options.length, 14 * 4);
+  assert.ok(options.some(([size, label]) => size === "10880x6120" && label.startsWith("16:9 · 8K")));
+  assert.equal(app.getImageSizeValue(model, "10880x6120"), "10880x6120");
+  assert.equal(app.getImageSizeValue(model, "not-a-size"), nanoBanana3.DEFAULT_SIZE);
+  const body = app.buildImageGenerationBody({ data: { providerId: "chosen", model, size: "8192x8192" } }, "test prompt", []);
+  assert.equal(body.size, "8192x8192");
+  assert.equal(body.model, model);
+});
+
+test("nano banana 3 token maps canvas sizes to the official imageConfig", () => {
+  assert.deepEqual(nanoBanana3.resolveImageConfig("10880x6120"), { aspectRatio: "16:9", imageSize: "8K" });
+  assert.deepEqual(nanoBanana3.resolveImageConfig("1024x1024"), { aspectRatio: "1:1", imageSize: "1K" });
+  assert.deepEqual(nanoBanana3.resolveImageConfig("3840x2160"), { aspectRatio: "16:9", imageSize: "4K" });
+  assert.deepEqual(nanoBanana3.resolveImageConfig(""), { aspectRatio: "1:1", imageSize: "2K" });
+  const request = nanoBanana3.buildRequest("p", [{ mimeType: "image/jpeg", data: "QUJD" }], "6120x10880");
+  assert.deepEqual(request.contents[0].parts, [{ text: "p" }, { inlineData: { mimeType: "image/jpeg", data: "QUJD" } }]);
+  assert.deepEqual(request.generationConfig.imageConfig, { aspectRatio: "9:16", imageSize: "8K" });
+  assert.equal(nanoBanana3.extractImage({ candidates: [{ content: { parts: [{ text: "x" }, { inlineData: { mimeType: "image/png", data: "QUJD" } }] } }] }), "data:image/png;base64,QUJD");
+  assert.match(nanoBanana3.describeFailure({ candidates: [{ finishReason: "IMAGE_SAFETY" }] }), /IMAGE_SAFETY/);
 });
 
 test("replacement models retain ratio and resolution controls with real output pixels", () => {

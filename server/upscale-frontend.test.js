@@ -3,11 +3,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(require.resolve("../public/app.js"), "utf8");
+const nanoBanana3 = require("../public/nano-banana-3");
+const token = nanoBanana3.TOKEN_MODEL;
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 
 function harness({ failStorage = false, failApi = false, api } = {}) {
   const config = { id: "config", type: "imageUpscale", position: { x: 0, y: 0 },
-    data: { providerId: "comfyui-local", model: "RealESRGAN", scale: 2, outputFormat: "png" } };
+    data: { providerId: "banana", model: token, upscaleTier: "8K" } };
   const input = { id: "input", type: "image", data: { url: "idb-image:source" } };
   const nodes = new Map([[config.id, config], [input.id, input]]);
   const assets = new Map(), requests = [], history = [], saves = [], messages = [];
@@ -15,7 +17,8 @@ function harness({ failStorage = false, failApi = false, api } = {}) {
   const controls = { failStorage, failApi };
   const context = vm.createContext({
     console: { warn() {} }, fetch, URL, Blob, imageAssetPrefix: "idb-image:", setTimeout: (fn) => setTimeout(fn, 0),
-    imageAssetObjectUrls: new Map(), window: {}, activeImageUpscaleRuns: new Set(),
+    imageAssetObjectUrls: new Map(), window: { NanoBanana3: nanoBanana3 }, activeImageUpscaleRuns: new Set(),
+    getActiveProject: () => ({ id: "project-1", name: "test" }),
     projectLibrary: { activeProjectId: "project-1" },
     makeId: () => `asset-${++id}`,
     putImageAsset: async (record) => {
@@ -25,18 +28,19 @@ function harness({ failStorage = false, failApi = false, api } = {}) {
     apiFetch: async (route, options) => {
       requests.push({ route, method: options.method, body: options.body ? JSON.parse(options.body) : null });
       if (api) return api(route, options);
-      if (route.startsWith("/api/comfyui/test")) return { ready: true };
-      if (controls.failApi) throw new Error("ComfyUI 无法解码输入图片");
+      if (controls.failApi) throw Object.assign(new Error("Banana 3 无法解码输入图片"), { status: 400 });
       return { data: [{ b64_json: PNG.split(",")[1] }] };
     },
     getNode: (nodeId) => nodes.get(nodeId),
     getImageReferenceSlots: () => [{ node: input }],
-    supportsUpscaleModel: () => true,
-    getProviderItem: () => ({ adapter: "comfyui", configured: true, workflowPath: "test.json" }),
+    ensureNodeProvider() {},
+    supportsUpscaleModel: (id, model) => id === "banana" && model === token,
+    getProviderItem: () => ({ baseUrl: "https://147ai.com/v1", configured: true, models: [{ id: token }] }),
     isKlingProviderItem: () => false,
     resolveImageReferenceSlots: async () => [PNG],
     loadImageElement: async () => ({ naturalWidth: 96, naturalHeight: 64 }),
-    upscaleTargetSize: (node) => ({ valid: true, width: 96 * node.data.scale, height: 64 * node.data.scale }),
+    upscaleTargetSize: (node) => nanoBanana3.upscaleTarget(node.data.sourceWidth, node.data.sourceHeight, node.data.upscaleTier),
+    probeImageDimensions: async () => ({ width: 1, height: 1 }),
     findOutputImageNode: () => nodes.get("result"),
     addNode: (type, position, data) => { nodes.set("result", { id: "result", type, position, data }); return "result"; },
     addEdge() {},
@@ -65,10 +69,10 @@ function harness({ failStorage = false, failApi = false, api } = {}) {
     run: () => context.generateImageUpscale("config") };
 }
 
-test("small 2x/4x upscale results and history persist only asset references", async () => {
+test("Banana sends the original image at the selected native tier and records actual output dimensions", async () => {
   const h = harness();
-  for (const scale of [2, 4]) {
-    h.nodes.get("config").data.scale = scale;
+  for (const [tier, size] of [["8K", "9984x6656"], ["4K", "4992x3328"]]) {
+    h.nodes.get("config").data.upscaleTier = tier;
     await h.run();
     const output = h.nodes.get("result").data;
     assert.match(output.url, /^idb-image:/);
@@ -80,10 +84,14 @@ test("small 2x/4x upscale results and history persist only asset references", as
     assert.ok(asset.blob.size < 120000);
     assert.equal(Buffer.from(await asset.blob.arrayBuffer()).toString("base64"), PNG.split(",")[1]);
     const request = h.requests.filter((entry) => entry.route === "/api/images/upscale").at(-1);
-    assert.equal(request.body.scale, scale);
-    assert.equal(request.body.targetWidth, 96 * scale);
-    assert.equal(request.body.targetHeight, 64 * scale);
-    assert.equal(request.body.providerId, "comfyui-local");
+    assert.equal(request.body.size, size);
+    assert.equal(request.body.image, PNG);
+    assert.equal(request.body.model, token);
+    assert.equal(request.body.providerId, "banana");
+    assert.equal(request.body.projectId, "project-1");
+    assert.ok(request.body.requestId);
+    assert.equal(h.nodes.get("config").data.lastTargetWidth, 1);
+    assert.equal(h.nodes.get("config").data.lastTargetHeight, 1);
   }
   assert.equal(h.nodes.size, 3);
   assert.equal(h.nodes.get("input").data.url, "idb-image:source");
@@ -202,14 +210,16 @@ function jobApi(sequence, { onCancel } = {}) {
   };
 }
 
-test("a background job stores its identity, shows progress without saving, and finishes on the node", async () => {
+test("a saved local background job keeps its identity and shows progress without rewriting the project", async () => {
   const h = harness({ api: jobApi([
     { promptId: "p1", stage: "loading_model", queuePosition: null },
     { promptId: "p1", stage: "upscaling", queuePosition: null, progress: { value: 6, max: 12 } },
     { promptId: "p1", stage: "upscaling", queuePosition: null, progress: { value: 9, max: 12 } },
     { promptId: "p1", status: "done", stage: "done" },
   ]) });
-  await h.run();
+  h.nodes.set("result", { id: "result", type: "image", data: { loading: true } });
+  h.nodes.get("config").data.upscaleJob = { id: "job1", providerId: "comfyui-local", scale: 2, width: 192, height: 128, model: "RealESRGAN" };
+  await h.context.resumeImageUpscale("config");
   const config = h.nodes.get("config").data;
   assert.equal(config.upscaleStatus, "done");
   assert.equal(config.upscaleJob, null);
@@ -237,10 +247,11 @@ test("the status block shows queue position, percentage and elapsed time", () =>
 
 test("cancel posts to the job, reports canceled without an error, and keeps the last result", async () => {
   const sequence = [{ promptId: "p1", stage: "upscaling" }];
-  const h = harness({ api: jobApi(sequence, { onCancel: () => sequence.unshift({ promptId: "p1", status: "canceled", stage: "canceled" }) }) });
+  const h = harness({ api: jobApi(sequence, { onCancel: () => sequence.splice(0, sequence.length, { promptId: "p1", status: "canceled", stage: "canceled" }) }) });
   h.nodes.set("result", { id: "result", type: "image", data: { url: "idb-image:previous" } });
-  const running = h.run();
-  for (let attempt = 0; attempt < 100 && !h.nodes.get("config").data.upscaleJob?.id; attempt++) await new Promise((resolve) => setTimeout(resolve, 1));
+  h.nodes.get("config").data.upscaleJob = { id: "job1", providerId: "comfyui-local", scale: 4, width: 384, height: 256, model: "RealESRGAN" };
+  const running = h.context.resumeImageUpscale("config");
+  for (let attempt = 0; attempt < 100 && !h.nodes.get("config").data.upscaleJob?.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 1));
   await h.context.cancelImageUpscale("config");
   assert.equal(h.nodes.get("config").data.upscaleCanceling, true);
   await h.context.cancelImageUpscale("config");
@@ -268,13 +279,76 @@ test("reopening a project resumes the saved job without submitting again", async
   assert.equal(h.nodes.get("result").data.loading, false);
 });
 
+test("reopening a Banana job queries its saved ID and records the returned dimensions once", async () => {
+  const job = {
+    id: "saved-banana", providerId: "banana", model: token, imageSize: "8K",
+    width: 9984, height: 6656, status: "done", stage: "done",
+  };
+  const h = harness({ api: async (route, options) => {
+    assert.equal(options.method, "GET");
+    assert.match(route, /^\/api\/images\/upscale\/jobs\/saved-banana[/?]/);
+    return route.endsWith("/result") ? { data: [{ url: PNG }] } : { job };
+  } });
+  h.nodes.get("config").data.upscaleJob = { ...job };
+  h.nodes.set("result", { id: "result", type: "image", data: { loading: true } });
+  await h.context.resumeImageUpscale("config");
+  const data = h.nodes.get("config").data;
+  assert.equal(data.upscaleStatus, "done");
+  assert.equal(data.upscaleJob, null);
+  assert.equal(data.lastTargetWidth, 1);
+  assert.equal(h.history.length, 1);
+  assert.equal(h.history[0].model, token);
+  assert.match(h.history[0].prompt, /8K/);
+  assert.equal(h.requests.length, 2);
+});
+
+test("a lost submission acknowledgement reconnects to the original Banana job on retry", async () => {
+  let requestId = "";
+  const h = harness({ api: async (route, options) => {
+    if (route === "/api/images/upscale") {
+      requestId = JSON.parse(options.body).requestId;
+      throw new Error("connection closed");
+    }
+    assert.ok(route.startsWith("/api/images/upscale/jobs/" + requestId));
+    if (route.endsWith("/result")) return { data: [{ url: PNG }] };
+    return { job: { id: requestId, providerId: "banana", model: token, status: "done", stage: "done" } };
+  } });
+  await h.run();
+  assert.equal(h.nodes.get("config").data.upscaleStatus, "interrupted");
+  assert.equal(h.nodes.get("config").data.upscaleJob.id, requestId);
+  await h.run();
+  assert.equal(h.nodes.get("config").data.upscaleStatus, "done");
+  assert.equal(h.requests.filter(entry => entry.method === "POST").length, 1);
+  assert.equal(h.history.length, 1);
+});
+
+test("retrying local persistence of a completed cloud job only fetches its existing result", async () => {
+  let job;
+  const h = harness({ failStorage: true, api: async (route, options) => {
+    if (route === "/api/images/upscale") {
+      job = { id: JSON.parse(options.body).requestId, model: token, providerId: "banana", status: "done", stage: "done" };
+      return { job };
+    }
+    return route.endsWith("/result") ? { data: [{ url: PNG }] } : { job };
+  } });
+  await h.run();
+  assert.equal(h.nodes.get("config").data.upscaleJob.id, job.id);
+  assert.match(h.nodes.get("result").data.error, /素材保存失败/);
+  h.controls.failStorage = false;
+  await h.run();
+  assert.equal(h.nodes.get("config").data.upscaleStatus, "done");
+  assert.equal(h.requests.filter(entry => entry.method === "POST").length, 1);
+  assert.equal(h.requests.filter(entry => entry.route.endsWith("/result")).length, 2);
+  assert.match(h.nodes.get("result").data.url, /^idb-image:/);
+});
+
 test("a lost job or an interrupted submission ends with a retryable error instead of spinning", async () => {
   const lost = Object.assign(new Error("not found"), { status: 404 });
   const h = harness({ api: jobApi([lost]) });
   h.nodes.set("result", { id: "result", type: "image", data: { loading: true } });
   h.nodes.get("config").data.upscaleJob = { id: "job1" };
   await h.context.resumeImageUpscale("config");
-  assert.match(h.nodes.get("config").data.upscaleError, /已丢失/);
+  assert.match(h.nodes.get("config").data.upscaleError, /未找到原放大任务/);
   assert.equal(h.nodes.get("result").data.loading, false);
   assert.equal(h.nodes.get("config").data.upscaleJob, null);
   assert.equal(h.context.activeImageUpscaleRuns.size, 0);
@@ -287,7 +361,8 @@ test("a lost job or an interrupted submission ends with a retryable error instea
 test("closing the project stops polling quietly and leaves the job for later", async () => {
   const sequence = [{ promptId: "p1", stage: "upscaling" }];
   const h = harness({ api: jobApi(sequence) });
-  const running = h.run();
+  h.nodes.get("config").data.upscaleJob = { id: "job1", providerId: "comfyui-local", scale: 4, width: 384, height: 256, model: "RealESRGAN" };
+  const running = h.context.resumeImageUpscale("config");
   for (let attempt = 0; attempt < 100 && !h.nodes.get("config").data.upscaleJob?.promptId; attempt++) await new Promise((resolve) => setTimeout(resolve, 1));
   const saved = h.nodes.get("config");
   h.nodes.delete("config");

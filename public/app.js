@@ -679,20 +679,16 @@ function getDefaultProviderAndModel(kind) {
   return { providerId, model: item?.defaultModel || item?.models?.[0]?.id || "" };
 }
 
-function getDefaultUpscaleProviderAndModel() {
+function getDefaultUpscaleProviderAndModel(preferredId = "") {
   const group = getProviderGroup("image");
-  const entries = Object.entries(group.items || {});
-  const comfy = entries.find(([, item]) => item?.adapter === "comfyui" && (
-    item.models?.some((model) => Array.isArray(model?.capabilities) && model.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale"))
-    || Array.isArray(item?.capabilities) && item.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale")
-  ));
-  const found = comfy || entries.find(([, item]) => (
-    Array.isArray(item?.models) && item.models.some((model) => Array.isArray(model?.capabilities) && model.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale"))
-  ));
-  const providerId = found?.[0] || group.default || entries[0]?.[0] || "";
-  const item = group.items[providerId];
-  const model = item?.defaultModel || item?.models?.find((entry) => Array.isArray(entry?.capabilities) && entry.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale"))?.id || item?.models?.[0]?.id || "";
-  return { providerId, model };
+  const model = window.NanoBanana3.TOKEN_MODEL;
+  const entries = Object.entries(group.items).filter(([id]) => supportsUpscaleModel(id, model));
+  const selected = entries.find(([id]) => id === preferredId)
+    || entries.find(([, item]) => item.configured && item.defaultModel === model)
+    || entries.find(([id, item]) => id === group.default && item.configured)
+    || entries.find(([, item]) => item.configured)
+    || entries[0];
+  return { providerId: selected?.[0] || "", model };
 }
 
 function findProviderForModel(kind, modelId) {
@@ -718,8 +714,12 @@ function ensureNodeProvider(node) {
   }
   const group = getProviderGroup(kind);
   if (!Object.keys(group.items).length) return;
-  if (node.type === "imageUpscale" && !node.data.providerId && !node.data.model) {
-    Object.assign(node.data, getDefaultUpscaleProviderAndModel());
+  if (node.type === "imageUpscale") {
+    // The saved job owns its original route until it finishes, including old local tasks.
+    if (node.data.upscaleJob) return;
+    const preferredId = window.NanoBanana3.isTokenModel(node.data.model) ? node.data.providerId : "";
+    Object.assign(node.data, getDefaultUpscaleProviderAndModel(preferredId));
+    if (!window.NanoBanana3.TIERS.includes(node.data.upscaleTier)) node.data.upscaleTier = "8K";
     return;
   }
   const existing = node.data.providerId && group.items[node.data.providerId] ? node.data.providerId : null;
@@ -1060,10 +1060,7 @@ function modelOptionsForNode(kind, providerId, model, activeTool = "") {
   let foundMatch = false;
   const groups = items.map(([pid, item]) => {
     const providerModels = activeTool === "upscale"
-      ? (item.models || []).filter((entry) => (
-        (Array.isArray(item.capabilities) && item.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale"))
-        || (Array.isArray(entry?.capabilities) && entry.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale"))
-      ))
+      ? (item.models || []).filter((entry) => supportsUpscaleModel(pid, entry.id))
       : item.adapter === "comfyui"
         ? []
       : activeTool && isKlingProviderItem(item) && window.KlingProvider
@@ -1075,12 +1072,13 @@ function modelOptionsForNode(kind, providerId, model, activeTool = "") {
       if (isSelected) foundMatch = true;
       return `<option value="${escapeHtmlAttr(key)}"${isSelected ? " selected" : ""}>${escapeHtml(m.label || m.id)}</option>`;
     }).join("");
-    const empty = !opts && isKlingProviderItem(item)
+    const empty = !opts && activeTool !== "upscale" && isKlingProviderItem(item)
       ? `<option value="" disabled>${item.authenticated ? "当前模式暂无可用模型" : "请先在设置中登录"}</option>`
       : "";
     if (!opts && !empty) return "";
     return `<optgroup label="${escapeHtmlAttr(item.label || pid)}">${opts || empty}</optgroup>`;
   }).filter(Boolean).join("");
+  if (activeTool === "upscale" && !groups) return '<option value="">尚未配置 Banana 3 Token 渠道</option>';
   if (model && !foundMatch) {
     const warn = `<option value="${escapeHtmlAttr(selectedKey)}" selected>⚠ 未配置: ${escapeHtml(model)}</option>`;
     return warn + groups;
@@ -1411,7 +1409,12 @@ function buildSettingsProviderEditor() {
   }
 
   const isDefault = group.default === settingsActiveProviderId;
-  const isComfyUi = item.adapter === "comfyui";
+  if (item.adapter === "comfyui") {
+    wrap.innerHTML = `<div class="settings-editor-head"><h3>${escapeHtml(item.label || settingsActiveProviderId)}</h3>
+      <button type="button" class="ghost-button danger" data-settings-action="delete-provider">删除此子类</button></div>
+      <p class="node-tip">此渠道保留用于查询旧任务。图像放大已使用 Nano Banana 3 Token 图片渠道。</p>`;
+    return wrap;
+  }
   if (item.managed || isKlingProviderItem(item)) {
     return buildKlingSettingsEditor(wrap, item, isDefault);
   }
@@ -1423,7 +1426,6 @@ function buildSettingsProviderEditor() {
       <h3>编辑：${escapeHtml(item.label || settingsActiveProviderId)}</h3>
       <div class="settings-editor-actions">
         ${isDefault ? '<span class="settings-default-tag">默认子类</span>' : '<button type="button" class="ghost-button" data-settings-action="set-default">设为默认</button>'}
-        ${isComfyUi ? '<button type="button" class="ghost-button" data-settings-action="test-comfyui">测试 ComfyUI</button>' : ""}
         <button type="button" class="ghost-button danger" data-settings-action="delete-provider">删除此子类</button>
       </div>
     </div>
@@ -1435,50 +1437,6 @@ function buildSettingsProviderEditor() {
       <span>Base URL</span>
       <input type="text" data-settings-field="baseUrl" value="${escapeHtmlAttr(item.baseUrl)}" placeholder="https://example.com/v1" />
     </label>
-    <label>
-      <span>适配器</span>
-      <select data-settings-field="adapter">
-        <option value="http"${(item.adapter || "http") === "http" ? " selected" : ""}>HTTP 超分接口</option>
-        <option value="comfyui"${item.adapter === "comfyui" ? " selected" : ""}>本地 ComfyUI</option>
-      </select>
-    </label>
-    <label>
-      <span>超分路径</span>
-      <input type="text" data-settings-field="upscalePath" value="${escapeHtmlAttr(item.upscalePath || "/images/upscale")}" placeholder="/images/upscale" />
-    </label>
-    <label>
-      <span>超分协议</span>
-      <select data-settings-field="upscaleProtocol">
-        <option value="multipart"${(item.upscaleProtocol || "multipart") === "multipart" ? " selected" : ""}>Multipart 图片</option>
-        <option value="json"${item.upscaleProtocol === "json" ? " selected" : ""}>JSON Base64</option>
-      </select>
-    </label>
-    <label>
-      <span>ComfyUI 工作流路径</span>
-      <input type="text" data-settings-field="workflowPath" value="${escapeHtmlAttr(item.workflowPath || "")}" placeholder="Save API Format JSON 的绝对路径或项目内相对路径" />
-    </label>
-    ${isComfyUi ? `
-      <label>
-        <span>自动启动 ComfyUI</span>
-        <input type="checkbox" data-settings-field="autoStart" ${item.autoStart === true ? "checked" : ""} />
-      </label>
-      <label>
-        <span>保持后台运行</span>
-        <input type="checkbox" data-settings-field="keepAlive" ${item.keepAlive !== false ? "checked" : ""} />
-      </label>
-      <label>
-        <span>ComfyUI 安装目录</span>
-        <input type="text" data-settings-field="installDir" value="${escapeHtmlAttr(item.installDir || "")}" placeholder="选择本机实际的 ComfyUI 便携包根目录" />
-      </label>
-      <label>
-        <span>Python 路径</span>
-        <input type="text" data-settings-field="pythonPath" value="${escapeHtmlAttr(item.pythonPath || "")}" placeholder="留空自动使用安装目录下 python_embeded" />
-      </label>
-      <label>
-        <span>端口</span>
-        <input type="number" min="1" max="65535" data-settings-field="port" value="${escapeHtmlAttr(item.port || 8190)}" />
-      </label>
-    ` : ""}
     <label>
       <span>API Key</span>
       <div class="settings-key-row">
@@ -1496,15 +1454,12 @@ function buildSettingsProviderEditor() {
         <button type="button" class="ghost-button" data-settings-action="add-model">+ 添加模型</button>
       </div>
       <table class="settings-models-table">
-        <thead><tr><th>模型 ID</th><th>显示名</th><th>超分</th><th>最大倍数</th><th>最大边</th><th></th></tr></thead>
+        <thead><tr><th>模型 ID</th><th>显示名</th><th></th></tr></thead>
         <tbody>
           ${item.models.map((m, idx) => `
             <tr>
               <td><input type="text" data-settings-model-field="id" data-idx="${idx}" value="${escapeHtmlAttr(m.id)}" /></td>
               <td><input type="text" data-settings-model-field="label" data-idx="${idx}" value="${escapeHtmlAttr(m.label)}" /></td>
-              <td><input type="checkbox" data-settings-model-field="upscale" data-idx="${idx}" ${Array.isArray(m.capabilities) && m.capabilities.includes("upscale") ? "checked" : ""} aria-label="${escapeHtmlAttr(m.label || m.id)} 支持超分" /></td>
-              <td><input type="number" min="2" max="8" step="1" data-settings-model-field="maxScale" data-idx="${idx}" value="${escapeHtmlAttr(m.maxScale || 4)}" /></td>
-              <td><input type="number" min="0" step="1" data-settings-model-field="maxEdge" data-idx="${idx}" value="${escapeHtmlAttr(m.maxEdge || "")}" placeholder="不限" /></td>
               <td><button type="button" class="icon-button danger" data-settings-action="delete-model" data-idx="${idx}" title="删除">×</button></td>
             </tr>
           `).join("")}
@@ -1643,21 +1598,6 @@ settingsModal.addEventListener("click", async (event) => {
     renderSettingsModal();
     return;
   }
-  if (action === "test-comfyui") {
-    const item = group.items[settingsActiveProviderId];
-    if (!item || item.adapter !== "comfyui") return;
-    try {
-      showToast("正在检查并启动 ComfyUI…");
-      await apiFetch("/api/comfyui/test", {
-        method: "POST",
-        body: JSON.stringify({ providerId: settingsActiveProviderId }),
-      });
-      showToast("ComfyUI 已就绪，API 工作流格式有效");
-    } catch (error) {
-      showToast(error.message || "ComfyUI 测试失败");
-    }
-    return;
-  }
   if (action === "add-model") {
     const item = group.items[settingsActiveProviderId];
     if (item.managed) return;
@@ -1704,31 +1644,9 @@ settingsModal.addEventListener("input", (event) => {
   if (modelField) {
     const idx = Number(t.dataset.idx);
     if (Number.isInteger(idx) && item.models[idx]) {
-      const model = item.models[idx];
-      if (modelField === "upscale") {
-        const capabilities = Array.isArray(model.capabilities) ? [...model.capabilities] : [];
-        const next = capabilities.filter((value) => String(value).toLowerCase() !== "upscale");
-        if (t.checked) next.push("upscale");
-        model.capabilities = next;
-        if (!model.capabilities.length) delete model.capabilities;
-      } else if (modelField === "maxScale" || modelField === "maxEdge") {
-        const number = Number(t.value);
-        if (Number.isFinite(number) && number > 0) model[modelField] = number;
-        else delete model[modelField];
-      } else {
-        model[modelField] = t.value;
-      }
+      item.models[idx][modelField] = t.value;
     }
   }
-});
-
-settingsModal.addEventListener("change", (event) => {
-  const target = event.target;
-  if (!settingsDraft || target.dataset.settingsField !== "adapter") return;
-  const item = settingsDraft[settingsActiveKind]?.items?.[settingsActiveProviderId];
-  if (!item || item.managed || isKlingProviderItem(item)) return;
-  item.adapter = target.value;
-  renderSettingsModal();
 });
 
 const KIND_LABELS_CLIENT = { chat: "聊天", image: "图片", video: "视频" };
@@ -1790,6 +1708,7 @@ function buildProvidersKeepPayload() {
         apiKey: API_KEY_KEEP_SENTINEL_CLIENT,
         defaultModel: it.defaultModel || "",
         models: Array.isArray(it.models) ? it.models : [],
+        ...(it.autoAddNanoBanana3 === false ? { autoAddNanoBanana3: false } : {}),
         ...(it.capabilities ? { capabilities: it.capabilities } : {}),
         ...(it.maxScale ? { maxScale: it.maxScale } : {}),
         ...(it.maxEdge ? { maxEdge: it.maxEdge } : {}),
@@ -1833,7 +1752,7 @@ async function openProviderSwitch() {
       <div class="provider-switch-body">
         ${kinds.map(([k, label]) => {
           const g = providers[k] || { default: "", items: {} };
-          const items = Object.entries(g.items || {});
+          const items = Object.entries(g.items || {}).filter(([, item]) => item.adapter !== "comfyui");
           if (!items.length) return `<div class="ps-row"><span>${label}</span><em class="ps-empty">未配置子类</em></div>`;
           const opts = items.map(([pid, it]) => `<option value="${escapeHtmlAttr(pid)}" ${pid === g.default ? "selected" : ""}>${escapeHtml(it.label || pid)}</option>`).join("");
           return `<div class="ps-row"><span>${label}</span><select data-ps-kind="${k}">${opts}</select></div>`;
@@ -1863,7 +1782,7 @@ async function switchKindProvider(kind, providerId) {
   let migrated = 0;
   state.nodes.forEach((node) => {
     if (NODE_KIND_MAP_CLIENT[node.type] !== kind) return;
-    if (node.type === "seedreamEdit" || node.type === "layerSeparation") return;
+    if (node.type === "seedreamEdit" || node.type === "layerSeparation" || node.type === "imageUpscale") return;
     node.data.providerId = providerId;
     // model 映射：新平台有同名 model 就保留，否则用新平台默认 model。
     if (node.data.model && !models.some((m) => m.id === node.data.model)) {
@@ -2144,19 +2063,20 @@ async function recordProjectHistory(entry) {
   const project = getActiveProject();
   if (!project) return null;
   const item = {
-    id: makeId(),
+    id: entry.historyId || makeId(),
     type: entry.type,
     url: entry.url,
     prompt: entry.prompt || "",
     model: entry.model || "",
     createdAt: new Date().toISOString(),
   };
-  const history = [item, ...(project.history || [])].slice(0, 200);
+  const history = [item, ...(project.history || []).filter((saved) => saved.id !== item.id)].slice(0, 200);
   projectLibrary.projects = projectLibrary.projects.map((p) => (
     p.id === project.id ? { ...p, history } : p
   ));
   saveProjectLibrary();
   if (!historyPanel.hidden) renderHistoryPanel();
+  if (entry.historyId) return { historyId: entry.historyId, fileUrl: entry.fileUrl || "" };
 
   let saveResult = null;
   try {
@@ -3919,44 +3839,35 @@ function renderNodeBody(node) {
   if (node.type === "imageUpscale") {
     const slots = getImageReferenceSlots(node.id).filter((slot) => slot.node?.type === "image");
     const src = typeof slots[0]?.node?.data?.url === "string" && slots[0].node.data.url ? slots[0].node.data.url : "";
-    if (!src) {
-      return `
-        <div class="upscale-empty">
-          <strong>图像放大</strong>
-          <div class="compare-hint">从一个「图片」节点连入原图，只处理一张图片</div>
-          <div class="node-indicators"><span class="indicator">原图 ○</span></div>
-        </div>
-      `;
-    }
     const d = node.data;
-    const target = upscaleTargetSize(node);
-    const provider = getProviderItem("image", d.providerId);
+    const target = src && upscaleTargetSize(node);
     const modelReady = supportsUpscaleModel(d.providerId, d.model);
-    const comfyWorkflowReady = provider?.adapter !== "comfyui" || Boolean(provider.workflowPath || provider.workflow);
-    const configured = (provider?.configured && comfyWorkflowReady) || isKlingProviderItem(provider);
-    const upscaleRunning = activeImageUpscaleRuns.has(node.id);
-    const comfyStatusLabels = { done: "已完成", error: "上次失败，可重试", canceled: "已取消" };
-    const comfyStatus = provider?.adapter === "comfyui" ? comfyStatusLabels[d.upscaleStatus] || "" : "";
+    const configured = modelReady && getProviderItem("image", d.providerId)?.configured;
+    const running = activeImageUpscaleRuns.has(upscaleRunKey(node.id));
+    const job = d.upscaleJob;
+    const locked = running || Boolean(job);
+    const legacyJob = job && !job.imageSize;
     const sourceLabel = d.sourceWidth && d.sourceHeight ? `${d.sourceWidth} × ${d.sourceHeight}` : "读取中…";
-    const targetLabel = target?.error ? "尺寸不可用" : target ? `${target.width} × ${target.height}${target.limited ? " · 已按上限调整" : ""}` : "读取中…";
     return `
-      <div class="upscale-preview">
+      ${src ? `<div class="upscale-preview">
         <img class="generated-image upscale-img" data-asset-url="${escapeHtml(src)}" src="${escapeHtml(imageDisplaySource(src) || transparentPixel)}" alt="原图" draggable="false">
       </div>
       <div class="node-indicators">
         <span class="indicator ready upscale-source-size">原图 ${escapeHtml(sourceLabel)}</span>
-        <span class="indicator ${target?.error ? "error" : "ready"} upscale-target-size">目标 ${escapeHtml(targetLabel)}</span>
-        ${comfyStatus ? `<span class="indicator ${d.upscaleStatus === "error" ? "error" : "ready"} upscale-comfy-status">${escapeHtml(comfyStatus)}</span>` : ""}
-      </div>
-      <div class="node-row"><span>放大倍数</span><select data-field="scale">${optionPairs([["2", "2×"], ["4", "4×"]], String(d.scale || 2))}</select></div>
-      <div class="node-row"><span>输出格式</span><select data-field="outputFormat">${optionPairs([["png", "PNG · 保留透明"], ["jpeg", "JPEG · 文件更小"], ["webp", "WebP · 文件更小"]], d.outputFormat || "png")}</select></div>
-      <div class="node-row"><span>超分模型</span><select data-field="model">${modelOptionsForNode("image", d.providerId, d.model, "upscale")}</select></div>
-      ${!modelReady ? '<div class="storyboard-warn">当前图片模型未声明支持超分，请在 Provider 模型池中开启「upscale」能力。</div>' : provider?.adapter === "comfyui" && !comfyWorkflowReady ? '<div class="storyboard-warn">请先在 ComfyUI Provider 中填写 Save API Format 工作流路径。</div>' : !configured ? '<div class="storyboard-warn">超分 Provider 尚未配置，保存设置后才能提交。</div>' : ""}
-      ${target?.error ? `<div class="node-inline-error upscale-size-error">${escapeHtml(target.error)}</div>` : ""}
+        ${legacyJob ? "" : `<span class="indicator ready upscale-target-size">${escapeHtml(upscaleTargetLabel(target))}</span>`}
+      </div>` : '<div class="upscale-empty"><strong>连入一张原图</strong><div class="compare-hint">从「图片」节点连接要放大的图片。</div></div>'}
+      ${legacyJob ? '<div class="node-tip">正在恢复原放大任务</div>' : `
+      <div class="node-row"><span>放大模型</span><select data-field="model" ${locked ? "disabled" : ""}>${modelOptionsForNode("image", d.providerId, d.model, "upscale")}</select></div>
+      <div class="node-row"><span>输出档位</span><select data-field="upscaleTier" ${locked ? "disabled" : ""}>${optionPairs(window.NanoBanana3.TIERS.map((tier) => [tier, tier]), d.upscaleTier || "8K")}</select></div>
+      <div class="node-tip">按原图匹配最接近的画幅，调用所选云端渠道计费。</div>
+      ${!modelReady ? '<div class="storyboard-warn">请在 API 设置的图片渠道中添加 gemini-nano-banana-3-token。</div>' : !configured ? '<div class="storyboard-warn">请在 API 设置中配置该图片渠道的 Key。</div>' : ""}`}
+      ${slots.length > 1 ? '<div class="node-inline-error">图像放大只能接入一张原图</div>' : ""}
       ${d.upscaleError ? `<div class="node-inline-error">${escapeHtml(d.upscaleError)}</div>` : ""}
-      ${upscaleRunning ? renderUpscaleJobStatus(d) : ""}
-      <button class="node-button" data-node-action="generate-upscale" ${modelReady && configured && !target?.error && !upscaleRunning ? "" : "disabled"}>${upscaleRunning ? "处理中…" : "生成放大图"}</button>
-      ${upscaleRunning && d.upscaleJob?.id ? `<button class="node-secondary-button upscale-cancel" data-node-action="cancel-upscale" ${d.upscaleCanceling ? "disabled" : ""}>${d.upscaleCanceling ? "正在取消…" : "取消放大"}</button>` : ""}
+      ${d.upscaleStatus === "done" && d.lastTargetWidth && d.lastTargetHeight ? `<div class="node-tip">上次输出 ${Number(d.lastTargetWidth)} × ${Number(d.lastTargetHeight)}</div>` : ""}
+      ${running ? renderUpscaleJobStatus(d) : ""}
+      ${job && !running ? '<button class="node-button" data-node-action="resume-upscale">继续查询原任务</button>'
+        : `<button class="node-button" data-node-action="generate-upscale" ${src && slots.length === 1 && configured && !locked ? "" : "disabled"}>${running ? "处理中…" : "生成放大图"}</button>`}
+      ${running && job?.id && legacyJob ? `<button class="node-secondary-button upscale-cancel" data-node-action="cancel-upscale" ${d.upscaleCanceling ? "disabled" : ""}>${d.upscaleCanceling ? "正在取消…" : "取消放大"}</button>` : ""}
     `;
   }
 
@@ -4126,10 +4037,9 @@ async function persistImageSource(source) {
   }
 }
 
-async function persistImageBlob(blob) {
+async function persistImageBlob(blob, id = makeId()) {
   if (!blob) throw new Error("空文件");
   if (!String(blob.type || "").startsWith("image/")) throw new Error("仅支持图片文件");
-  const id = makeId();
   await putImageAsset({ id, blob, type: blob.type || "image/png", createdAt: new Date().toISOString() });
   imageAssetObjectUrls.set(id, URL.createObjectURL(blob));
   return `${imageAssetPrefix}${id}`;
@@ -5576,7 +5486,7 @@ function createCanvasNode(type, position, data = {}) {
     image: { label: "图片节点", url: false },
     imageCompare: { label: "图片对比", split: 50 },
     imageExpand: { label: "图片扩展", padL: 0, padR: 0, padT: 0, padB: 0, lockRatio: false, prompt: "", model: getDefaultModel("image") },
-    imageUpscale: { label: "图像放大", providerId: getDefaultUpscaleProviderAndModel().providerId, model: getDefaultUpscaleProviderAndModel().model, scale: 2, outputFormat: "png", sourceWidth: 0, sourceHeight: 0, upscaleStatus: "" },
+    imageUpscale: { label: "图像放大", upscaleTier: "8K", sourceWidth: 0, sourceHeight: 0, upscaleStatus: "" },
     styleTransferConfig: {
       label: "风格迁移",
       model: getDefaultModel("image"),
@@ -6070,6 +5980,8 @@ function isStandardImageModel(model) {
     "gemini-3-pro-image-preview",
     "gemini-3.1-flash-image-preview",
     "gemini-nano-banana-2.1",
+    "gemini-nano-banana-3",
+    "gemini-nano-banana-3-token",
   ].includes(normalizeModelValue("image", model));
 }
 
@@ -6129,6 +6041,7 @@ function isFluxImageModel(model) {
 }
 
 function imageSizeOptions(model) {
+  if (window.NanoBanana3?.isTokenModel(normalizeModelValue("image", model))) return window.NanoBanana3.imageSizeOptions();
   const seedreamSizes = window.SeedreamTools?.imageSizeOptions(normalizeModelValue("image", model));
   if (seedreamSizes) return seedreamSizes;
   if (isStandardImageModel(model)) {
@@ -6145,6 +6058,7 @@ function getImageSizeValue(model, size) {
   }
   const choices = imageSizeOptions(model);
   if (choices.some((pair) => pair[0] === value)) return value;
+  if (window.NanoBanana3?.isTokenModel(normalizeModelValue("image", model))) return window.NanoBanana3.DEFAULT_SIZE;
   if (isStandardImageModel(model)) return "1024x1024";
   if (isFluxImageModel(model)) return "1:1";
   return "2048x2048";
@@ -8290,6 +8204,10 @@ function pickConnectionDropOption(targetType) {
     x: worldPoint.x - 24,
     y: worldPoint.y - size.height / 2,
   };
+  addConnectedNode(sourceId, targetType, position);
+}
+
+function addConnectedNode(sourceId, targetType, position) {
   const newId = addNode(targetType, position);
   const connection = inferConnection(sourceId, newId);
   addEdge(sourceId, newId, connection.type, { label: connection.label });
@@ -9307,6 +9225,7 @@ function renderContextMenu() {
     items.push({ kind: "title", label: node.data.label || "图片" });
     items.push({ action: "preview-image", label: "预览图片" });
     items.push({ action: "save-image", label: "保存图片" });
+    items.push({ action: "upscale-image", label: "图像放大" });
     items.push({ kind: "separator" });
     items.push({ action: "image-to-image", label: "创建图生图" });
     items.push({ action: "character-turnaround", label: "创建角色三视图" });
@@ -9359,6 +9278,7 @@ function renderContextMenu() {
       items.push({ action: "material-transfer", label: "创建材质迁移" });
       items.push({ action: "seedream-precise-edit", label: "Seedream 精确编辑" });
       items.push({ action: "seedream-layer-separation", label: "Seedream 智能图层分离" });
+      items.push({ action: "upscale-image", label: "图像放大" });
       items.push({ action: "image-to-video", label: "创建生视频" });
     }
     if (node.type === "layerGroup") {
@@ -9445,6 +9365,10 @@ function handleContextAction(action) {
   if (action === "product-background" && nodeId) createProductBackgroundFromSource(nodeId);
   if (action === "seedream-precise-edit" && nodeId) createSeedreamPreciseEdit(nodeId);
   if (action === "seedream-layer-separation" && nodeId) createSeedreamLayerSeparation(nodeId);
+  if (action === "upscale-image" && nodeId) {
+    const image = getNode(nodeId);
+    if (image?.type === "image") addConnectedNode(nodeId, "imageUpscale", { x: image.position.x + getNodeSize(image).width + 60, y: image.position.y });
+  }
   if (action === "open-layer-editor" && nodeId) openLayerGroupEditor(nodeId);
   if (action === "layer-group-to-image" && nodeId) layerGroupToImage(nodeId);
   if (action === "export-layer-psd" && nodeId) exportLayerGroupPsd(nodeId);
@@ -9708,64 +9632,20 @@ function fitExpandDimensions(width, height, model) {
   return { valid: true, width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)), error: "" };
 }
 
-function upscaleModelSpec(providerId, model) {
-  const provider = getProviderItem("image", providerId);
-  const entry = (provider?.models || []).find((item) => String(item?.id || "") === String(model || ""));
-  return {
-    ...(entry || {}),
-    ...(provider?.capabilities ? { capabilities: [...new Set([...(provider.capabilities || []), ...(entry?.capabilities || [])])] } : {}),
-    maxScale: Number(entry?.maxScale || provider?.maxScale || 4),
-    maxEdge: Number(entry?.maxEdge || provider?.maxEdge || 8192),
-    maxPixels: Number(entry?.maxPixels || provider?.maxPixels || 0),
-  };
-}
-
 function supportsUpscaleModel(providerId, model) {
-  const spec = upscaleModelSpec(providerId, model);
-  const provider = getProviderItem("image", providerId);
-  const known = (provider?.models || []).some((entry) => String(entry?.id || "") === String(model || ""));
-  return known && Array.isArray(spec.capabilities) && spec.capabilities.map(String).map((value) => value.toLowerCase()).includes("upscale");
-}
-
-function fitUpscaleDimensions(width, height, scale = 2, spec = {}) {
-  const sourceWidth = Number(width);
-  const sourceHeight = Number(height);
-  const requestedScale = Number(scale);
-  if (!(sourceWidth > 0) || !(sourceHeight > 0)) return { valid: false, width: 0, height: 0, limited: false, error: "无法读取原图尺寸" };
-  if (![2, 4].includes(requestedScale)) return { valid: false, width: 0, height: 0, limited: false, error: "放大倍数只支持 2x 或 4x" };
-  const maxScale = Number(spec.maxScale || 4);
-  if (requestedScale > maxScale) return { valid: false, width: 0, height: 0, limited: false, error: `当前模型最多支持 ${maxScale}x 放大` };
-  let targetWidth = Math.max(1, Math.round(sourceWidth * requestedScale));
-  let targetHeight = Math.max(1, Math.round(sourceHeight * requestedScale));
-  let limited = false;
-  const maxEdge = Number(spec.maxEdge || 0);
-  if (maxEdge > 0 && Math.max(targetWidth, targetHeight) > maxEdge) {
-    const ratio = maxEdge / Math.max(targetWidth, targetHeight);
-    targetWidth = Math.max(1, Math.round(targetWidth * ratio));
-    targetHeight = Math.max(1, Math.round(targetHeight * ratio));
-    targetWidth = Math.min(targetWidth, maxEdge);
-    targetHeight = Math.min(targetHeight, maxEdge);
-    limited = true;
-  }
-  const maxPixels = Number(spec.maxPixels || 0);
-  if (maxPixels > 0 && targetWidth * targetHeight > maxPixels) {
-    const ratio = Math.sqrt(maxPixels / (targetWidth * targetHeight));
-    targetWidth = Math.max(1, Math.floor(targetWidth * ratio));
-    targetHeight = Math.max(1, Math.floor(targetHeight * ratio));
-    while (targetWidth * targetHeight > maxPixels) {
-      if (targetWidth >= targetHeight) targetWidth -= 1;
-      else targetHeight -= 1;
-    }
-    limited = true;
-  }
-  return { valid: true, width: targetWidth, height: targetHeight, limited, error: "" };
+  const item = getProviderGroup("image").items[providerId];
+  return Boolean(item && (!item.adapter || item.adapter === "http") && window.NanoBanana3.isTokenModel(model)
+    && item.models?.some((entry) => entry.id === model));
 }
 
 function upscaleTargetSize(node) {
-  const width = Number(node?.data?.sourceWidth || node?.data?._imgW || 0);
-  const height = Number(node?.data?.sourceHeight || node?.data?._imgH || 0);
-  if (!(width > 0) || !(height > 0)) return null;
-  return fitUpscaleDimensions(width, height, Number(node.data.scale || 2), upscaleModelSpec(node.data.providerId, node.data.model));
+  const { sourceWidth, sourceHeight, upscaleTier } = node.data;
+  if (!sourceWidth || !sourceHeight) return null;
+  return window.NanoBanana3.upscaleTarget(sourceWidth, sourceHeight, upscaleTier || "8K");
+}
+
+function upscaleTargetLabel(target) {
+  return target?.valid ? `目标 ${target.aspectRatio} · ${target.width} × ${target.height}` : "目标 读取中…";
 }
 
 function setupUpscaleStages() {
@@ -9774,7 +9654,7 @@ function setupUpscaleStages() {
     const img = stage.querySelector(".upscale-img");
     if (!node || !img) return;
     const update = () => {
-      if (!(img.naturalWidth > 2) || !(img.naturalHeight > 2)) return;
+      if (!img.naturalWidth || !img.naturalHeight || img.getAttribute("src") === transparentPixel) return;
       const changed = node.data.sourceWidth !== img.naturalWidth || node.data.sourceHeight !== img.naturalHeight;
       node.data.sourceWidth = img.naturalWidth;
       node.data.sourceHeight = img.naturalHeight;
@@ -9782,11 +9662,7 @@ function setupUpscaleStages() {
       const sourceLabel = stage.parentElement.querySelector(".upscale-source-size");
       const targetLabel = stage.parentElement.querySelector(".upscale-target-size");
       if (sourceLabel) sourceLabel.textContent = `原图 ${img.naturalWidth} × ${img.naturalHeight}`;
-      if (targetLabel) {
-        targetLabel.textContent = target?.error ? `目标 ${target.error}` : target ? `目标 ${target.width} × ${target.height}${target.limited ? " · 已按上限调整" : ""}` : "目标 读取中…";
-        targetLabel.classList.toggle("error", Boolean(target?.error));
-        targetLabel.classList.toggle("ready", !target?.error);
-      }
+      if (targetLabel) targetLabel.textContent = upscaleTargetLabel(target);
       if (changed) saveState();
     };
     if (img.complete) update();
@@ -9995,6 +9871,10 @@ async function requestExpandImage(config, prompt, compositeDataUrl, size) {
 const UPSCALE_POLL_MS = 700;
 const UPSCALE_POLL_MAX_FAILURES = 5;
 
+function upscaleRunKey(configId, projectId = projectLibrary.activeProjectId) {
+  return `${projectId}:${configId}`;
+}
+
 function renderUpscaleJobStatus(data = {}) {
   const labels = {
     submitting: "提交任务",
@@ -10004,7 +9884,7 @@ function renderUpscaleJobStatus(data = {}) {
     queued: "排队中",
     running: "执行中",
     loading_model: "加载放大模型",
-    upscaling: "放大中",
+    upscaling: data.upscaleJob?.imageSize ? "Banana 3 放大中" : "放大中",
     saving: "保存结果",
     downloading: "写入画布",
     canceling: "正在取消",
@@ -10090,56 +9970,83 @@ async function waitForUpscaleJob(configId, initial, projectId = projectLibrary.a
     } catch (error) {
       if (error.status === 404) throw new Error("放大任务已丢失，请重新运行");
       failures += 1;
-      if (failures >= UPSCALE_POLL_MAX_FAILURES) throw error;
+      if (failures >= UPSCALE_POLL_MAX_FAILURES) throw Object.assign(error, { upscaleRetryQuery: true });
     }
   }
   if (job.status === "canceled") throw upscaleInterruption("upscaleCanceled");
-  if (job.status !== "done") throw new Error(job.error || "ComfyUI 放大失败");
+  if (job.status !== "done") throw new Error(job.error || "图像放大失败");
   assertUpscaleProject(configId, projectId);
   applyUpscaleJobState(configId, { ...job, stage: "downloading", progress: null });
-  const data = await apiFetch(upscaleJobRoute(job, "/result"), { method: "GET" });
-  assertUpscaleProject(configId, projectId);
+  try {
+    const data = await apiFetch(upscaleJobRoute(job, "/result"), { method: "GET" });
+    assertUpscaleProject(configId, projectId);
+    return await readUpscaleResult(data);
+  } catch (error) {
+    if (error.status !== 404) error.upscaleRetryQuery = true;
+    throw error;
+  }
+}
+
+async function readUpscaleResult(data) {
+  const history = data?.history;
+  if (history?.historyId && history.fileUrl?.startsWith("/api/history/file?")) {
+    const response = await fetch(history.fileUrl);
+    if (!response.ok) throw new Error(`读取放大图失败（HTTP ${response.status}）`);
+    const url = await persistImageBlob(await response.blob(), `upscale-${history.historyId}`);
+    return { url, historyId: history.historyId, fileUrl: history.fileUrl };
+  }
   const sourceUrl = extractImageSource(data);
-  if (!sourceUrl) throw new Error("超分接口未返回可显示的图片地址或 base64 数据");
-  return persistImageSource(sourceUrl);
+  if (!sourceUrl) throw new Error("放大任务未返回可读取的图片");
+  return { url: await persistImageSource(sourceUrl) };
 }
 
 async function requestImageUpscale(configId, source, target, projectId = projectLibrary.activeProjectId) {
   assertUpscaleProject(configId, projectId);
-  const config = getNode(configId);
-  updateNode(configId, { upscaleJob: { scale: Number(config.data.scale || 2), width: target.width, height: target.height, model: config.data.model } });
-  const data = await apiFetch("/api/images/upscale", {
-    method: "POST",
-    body: JSON.stringify({
-      providerId: config.data.providerId || "",
-      model: config.data.model,
-      image: source,
-      scale: Number(config.data.scale || 2),
-      targetWidth: target.width,
-      targetHeight: target.height,
-      outputFormat: config.data.outputFormat || "png",
-    }),
-  });
+  const { providerId, model } = getNode(configId).data;
+  const requestId = makeId();
+  const job = { id: requestId, providerId, model, imageSize: target.imageSize, width: target.width, height: target.height, startedAt: Date.now() };
+  updateNode(configId, { upscaleJob: job, upscaleStatus: "submitting" });
+  let data;
+  try {
+    data = await apiFetch("/api/images/upscale", {
+      method: "POST",
+      body: JSON.stringify({ requestId, projectId, projectName: getActiveProject()?.name || "", providerId, model, image: source, size: target.size }),
+    });
+  } catch (error) {
+    if (!error.status || error.status >= 500) error.upscaleRetryQuery = true;
+    throw error;
+  }
   assertUpscaleProject(configId, projectId);
-  if (data?.job) return waitForUpscaleJob(configId, data.job, projectId);
-  const sourceUrl = extractImageSource(data);
-  if (!sourceUrl) throw new Error("超分接口未返回可显示的图片地址或 base64 数据");
-  return persistImageSource(sourceUrl);
+  return data?.job ? waitForUpscaleJob(configId, data.job, projectId) : readUpscaleResult(data);
 }
 
 async function settleImageUpscale(configId, run, projectId = projectLibrary.activeProjectId) {
   try {
-    const { url, scale, width, height, model } = await run();
+    const result = await run();
     assertUpscaleProject(configId, projectId);
+    const { url, model, imageSize, scale } = result;
+    const { width, height } = imageSize ? await probeImageDimensions(url) : result;
+    assertUpscaleProject(configId, projectId);
+    if (!(width > 0 && height > 0)) {
+      throw Object.assign(new Error("无法读取放大结果的实际尺寸"), { upscaleRetryQuery: true });
+    }
     const output = findOutputImageNode(configId);
-    if (output) updateNode(output.id, { loading: false, url, model, scale, error: "", gradient: generateGradient(`upscale-${scale}`) });
-    updateNode(configId, { ...upscaleJobCleared(), executed: true, lastTargetWidth: width, lastTargetHeight: height, upscaleStatus: "done" });
-    showToast("图像放大完成");
-    void recordProjectHistory({ type: "image", url, prompt: `[超分 ${scale}x · ${width}x${height}]`, model });
+    const resolution = imageSize || `${scale}x`;
+    if (output) updateNode(output.id, { loading: false, url, model, scale: scale || null, upscaleTier: imageSize || null, error: "", gradient: generateGradient(`upscale-${resolution}`) });
+    updateNode(configId, { ...upscaleJobCleared(), executed: true, lastTargetWidth: width, lastTargetHeight: height, upscaleStatus: "done", upscaleError: "" });
+    showToast(`图像放大完成 · ${width} × ${height}`);
+    void recordProjectHistory({ type: "image", url, prompt: `[图像放大 ${resolution} · ${width}x${height}]`, model, historyId: result.historyId, fileUrl: result.fileUrl });
   } catch (error) {
     // The project was closed: its node keeps the job and resumes when reopened.
     if (error.upscaleDetached || projectLibrary.activeProjectId !== projectId || !getNode(configId)) return;
     const output = findOutputImageNode(configId);
+    if (error.upscaleRetryQuery && getNode(configId).data.upscaleJob?.id) {
+      const message = `暂时无法获取放大结果：${friendlyImageError(error.message)}。可继续查询原任务。`;
+      if (output) updateNode(output.id, { loading: false, error: message });
+      updateNode(configId, { upscaleStatus: "interrupted", upscaleError: message });
+      showToast(message);
+      return;
+    }
     if (error.upscaleCanceled) {
       const hasResult = typeof output?.data.url === "string" && output.data.url;
       if (output) updateNode(output.id, { loading: false, error: hasResult ? "" : "放大已取消，可重新运行" });
@@ -10151,37 +10058,33 @@ async function settleImageUpscale(configId, run, projectId = projectLibrary.acti
     updateNode(configId, { ...upscaleJobCleared(), upscaleStatus: "error", upscaleError: friendlyImageError(error.message) });
     showToast(`图像放大失败：${error.message}`);
   } finally {
-    activeImageUpscaleRuns.delete(configId);
+    activeImageUpscaleRuns.delete(upscaleRunKey(configId, projectId));
     render();
   }
 }
 
 async function generateImageUpscale(configId) {
   const config = getNode(configId);
-  if (!config || config.type !== "imageUpscale" || activeImageUpscaleRuns.has(configId)) return;
+  if (!config || config.type !== "imageUpscale" || activeImageUpscaleRuns.has(upscaleRunKey(configId))) return;
+  if (config.data.upscaleJob) return resumeImageUpscale(configId);
   const projectId = projectLibrary.activeProjectId;
   const slots = getImageReferenceSlots(configId).filter((slot) => slot.node?.type === "image");
   if (slots.length !== 1) {
     showToast(slots.length ? "图像放大只能接入一张原图" : "先连入一张原图");
     return;
   }
-  if (!supportsUpscaleModel(config.data.providerId, config.data.model)) {
-    showToast("当前 Provider/模型未声明支持超分辨率");
-    return;
-  }
-  const provider = getProviderItem("image", config.data.providerId);
-  const comfyConfigured = provider?.adapter !== "comfyui" || Boolean(provider.workflowPath || provider.workflow);
-  if ((!provider?.configured || !comfyConfigured) && !isKlingProviderItem(provider)) {
-    showToast("请先在 API 设置中配置超分 Provider");
+  ensureNodeProvider(config);
+  if (!supportsUpscaleModel(config.data.providerId, config.data.model) || !getProviderItem("image", config.data.providerId)?.configured) {
+    showToast("请在 API 设置中配置含 Nano Banana 3 Token 的图片渠道");
     return;
   }
 
-  activeImageUpscaleRuns.add(configId);
-  updateNode(configId, { ...upscaleJobCleared(), executed: false, upscaleError: "", upscaleStatus: provider?.adapter === "comfyui" ? "submitting" : "running" });
+  activeImageUpscaleRuns.add(upscaleRunKey(configId, projectId));
+  updateNode(configId, { ...upscaleJobCleared(), executed: false, upscaleError: "", upscaleStatus: "submitting" });
   await settleImageUpscale(configId, async () => {
     const [source] = await resolveImageReferenceSlots(slots);
     assertUpscaleProject(configId, projectId);
-    const image = await loadImageElement(source);
+    const image = await loadImageElement(imageDisplaySource(source));
     assertUpscaleProject(configId, projectId);
     config.data.sourceWidth = image.naturalWidth;
     config.data.sourceHeight = image.naturalHeight;
@@ -10196,15 +10099,15 @@ async function generateImageUpscale(configId) {
       const imageId = addNode("image", { x: config.position.x + 390, y: config.position.y }, { label: "放大结果", loading: true, model: config.data.model });
       addEdge(configId, imageId, "output", { label: "放大结果" });
     }
-    const url = await requestImageUpscale(configId, source, target, projectId);
-    return { url, scale: config.data.scale, width: target.width, height: target.height, model: config.data.model };
+    const result = await requestImageUpscale(configId, source, target, projectId);
+    return { ...result, imageSize: target.imageSize, model: config.data.model };
   }, projectId);
 }
 
 async function cancelImageUpscale(configId) {
   const node = getNode(configId);
   const job = node?.data.upscaleJob;
-  if (!job?.id || node.data.upscaleCanceling) return;
+  if (!job?.id || job.imageSize || node.data.upscaleCanceling) return;
   updateNode(configId, { upscaleCanceling: true });
   try {
     await apiFetch(upscaleJobRoute(job, "/cancel"), {
@@ -10219,20 +10122,20 @@ async function cancelImageUpscale(configId) {
 
 async function resumeImageUpscale(configId) {
   const job = getNode(configId)?.data.upscaleJob;
-  if (!job || activeImageUpscaleRuns.has(configId)) return;
+  if (!job || activeImageUpscaleRuns.has(upscaleRunKey(configId))) return;
   const projectId = projectLibrary.activeProjectId;
-  activeImageUpscaleRuns.add(configId);
-  render();
+  activeImageUpscaleRuns.add(upscaleRunKey(configId, projectId));
+  updateNode(configId, { upscaleError: "" });
   await settleImageUpscale(configId, async () => {
     if (!job.id) throw new Error("上次放大在提交时中断，请重新运行");
     let current;
     try {
       current = await fetchUpscaleJob(job);
     } catch (error) {
-      throw error.status === 404 ? new Error("放大任务已丢失，请重新运行") : error;
+      throw error.status === 404 ? new Error("未找到原放大任务，请核对生成记录后重试") : Object.assign(error, { upscaleRetryQuery: true });
     }
-    const url = await waitForUpscaleJob(configId, current, projectId);
-    return { url, scale: job.scale, width: job.width, height: job.height, model: job.model };
+    const result = await waitForUpscaleJob(configId, current, projectId);
+    return { ...result, scale: job.scale, imageSize: job.imageSize, width: job.width, height: job.height, model: job.model };
   }, projectId);
 }
 
@@ -10938,6 +10841,7 @@ document.addEventListener("click", async (event) => {
     if (nodeAction === "generate-template-image") generateTemplateImage(id);
     if (nodeAction === "generate-expand") generateImageExpand(id);
     if (nodeAction === "generate-upscale") generateImageUpscale(id);
+    if (nodeAction === "resume-upscale") resumeImageUpscale(id);
     if (nodeAction === "cancel-upscale") cancelImageUpscale(id);
     if (nodeAction === "generate-faceswap") generateFaceSwap(id);
     if (nodeAction === "generate-style-transfer") generateStyleTransfer(id);

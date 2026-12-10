@@ -49,6 +49,7 @@ function createHarness({ providerOverrides = {}, upstream } = {}) {
     "./image-routing": require("./image-routing"),
     "./comfyui-manager": { createComfyUiManager: () => ({ ensureReady: async () => ({ ready: true }), status: async () => ({ ready: true }) }) },
     "../public/gpt-image-models": require("../public/gpt-image-models"),
+    "../public/nano-banana-3": require("../public/nano-banana-3"),
     "../public/video-replica": require("../public/video-replica"),
     "./upstream-http": {
       async requestText(url, options) {

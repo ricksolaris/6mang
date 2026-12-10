@@ -3,9 +3,10 @@ const assert = require("node:assert/strict");
 const { checkCanvas } = require("../scripts/check-canvas-performance");
 const { checkPoseGallery } = require("../scripts/check-pose-gallery");
 const { checkCharacterEnvironment } = require("../scripts/check-character-environment");
+const { checkBananaUpscale } = require("../scripts/check-upscale-live");
 
 test("canvas gestures retain media DOM, batch saving and preserve geometry/history", { timeout: 120000 }, async (t) => {
-  const result = await checkCanvas({ additionalCheck: [checkPoseGallery, checkCharacterEnvironment] });
+  const result = await checkCanvas({ additionalCheck: [checkPoseGallery, checkCharacterEnvironment, checkBananaUpscale] });
   if (!result) return t.skip("Chrome or Edge is required for canvas interaction checks");
   for (const gesture of ["nodeDrag", "groupDrag", "resize", "pan"]) {
     assert.equal(result[gesture].renders, 0, `${gesture} must not rebuild the canvas`);

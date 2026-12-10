@@ -1,4 +1,6 @@
-# ComfyUI 版本：安装、连接与图像放大
+# 历史版本参考 · ComfyUI 图像放大
+
+以下说明适用于仍运行旧版 ComfyUI 放大节点的安装。当前画布使用 Nano Banana 3 Token，安装及使用步骤见 [当前图像放大说明](../README.md#图像放大超分辨率)。
 
 **本版分支是 `codex/local-comfyui`。使用本地图像放大前，必须在自己的电脑另外装好 ComfyUI 和超分模型。** 本仓库只提供画布、连接代码和 API 工作流，不含 ComfyUI、Python、PyTorch、显卡驱动或模型权重。画布能打开，不代表超分已配置完成。
 

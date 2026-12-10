@@ -20,6 +20,7 @@ const UPSCALE_MODEL = {
 
 function createHarness({ adapter = "http", providerOverrides = {}, upstream, WebSocketImpl, env = {} } = {}) {
   const requests = [];
+  const archived = new Map();
   const transactions = [];
   const usage = [];
   const stops = [];
@@ -61,7 +62,14 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream, Web
     http: { createServer: (callback) => { handler = callback; return { listen() {} }; } },
     fs: {
       existsSync: () => false,
+      mkdirSync() {},
+      writeFileSync: (filePath, bytes) => {
+        assert.ok(filePath.startsWith(path.resolve(__dirname, "..", "output") + path.sep));
+        archived.set(filePath, bytes);
+      },
       readFileSync: (filePath) => {
+        if (archived.has(filePath)) return archived.get(filePath);
+        if (path.basename(filePath) === "manifest.json") throw new Error("No manifest yet");
         assert.equal(path.basename(filePath), ".huobao-settings.json");
         return settings;
       },
@@ -80,6 +88,7 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream, Web
       }),
     },
     "../public/gpt-image-models": require("../public/gpt-image-models"),
+    "../public/nano-banana-3": require("../public/nano-banana-3"),
     "./upstream-http": {
       requestText: async (url, options) => {
         const result = await (upstream || defaultUpstream)(url, options);
@@ -123,6 +132,7 @@ function createHarness({ adapter = "http", providerOverrides = {}, upstream, Web
 
   return {
     requests,
+    archived,
     transactions,
     usage,
     stops,
@@ -189,6 +199,79 @@ function body(overrides = {}) {
     ...overrides,
   };
 }
+
+const bananaModel = require("../public/nano-banana-3").TOKEN_MODEL;
+const bananaProvider = { defaultModel: bananaModel, models: [{ id: bananaModel }] };
+const bananaInput = { providerId: "test", model: bananaModel, image: INPUT, size: "10880x6120", requestId: "banana_test_job" };
+
+test("Banana upscale sends one native 8K reference edit and reuses its archived image on refresh", async () => {
+  let finish;
+  const upstream = new Promise((resolve) => { finish = resolve; });
+  const harness = createHarness({ providerOverrides: bananaProvider, upstream: async () => upstream });
+  const input = { ...bananaInput, projectId: "p123", projectName: "测试画布" };
+  const first = await harness.upscale(input);
+  assert.equal(first.status, 202);
+  assert.equal(first.body.job.id, input.requestId);
+  assert.equal(first.body.job.status, "running");
+  assert.equal((await harness.upscale(input)).body.job.id, input.requestId);
+  assert.equal((await harness.cancel(input.requestId)).status, 409);
+  assert.equal((await harness.upscale({ ...input, projectId: "another" })).status, 409);
+  assert.equal((await harness.request("GET", `/api/images/upscale/jobs/${input.requestId}/result`)).status, 409);
+
+  finish({ ok: true, status: 200, text: JSON.stringify({ candidates: [{ content: { parts: [
+    { inlineData: { mimeType: "image/webp", data: OUTPUT.toString("base64") } },
+  ] } }] }) });
+  assert.equal((await harness.settled(input.requestId)).status, "done");
+  const resultUrl = `/api/images/upscale/jobs/${input.requestId}/result`;
+  const result = await harness.request("GET", resultUrl);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.imageConfig, { aspectRatio: "16:9", imageSize: "8K" });
+  assert.equal(result.body.data[0].url, result.body.history.fileUrl);
+  assert.match(result.body.history.fileUrl, /^\/api\/history\/file\?.*\.webp$/);
+  assert.deepEqual(await harness.request("GET", resultUrl), result);
+  assert.equal(harness.archived.size, 2);
+  const outputPath = [...harness.archived.keys()].find((filePath) => filePath.endsWith(".webp"));
+  assert.deepEqual(harness.archived.get(outputPath), OUTPUT);
+  assert.equal(harness.balance, 90);
+  assert.equal(harness.usage.length, 1);
+  assert.equal(harness.requests.length, 1);
+  const request = harness.requests[0];
+  assert.equal(request.url, `https://upscale.example.com/v1beta/models/${bananaModel}:generateContent`);
+  assert.equal(request.headers["x-goog-api-key"], "test-upscale-key");
+  const payload = JSON.parse(request.body);
+  assert.deepEqual(payload.generationConfig.imageConfig, result.body.imageConfig);
+  assert.match(payload.contents[0].parts[0].text, /保持构图/);
+  assert.deepEqual(payload.contents[0].parts[1].inlineData, { mimeType: "image/png", data: INPUT.split(",")[1] });
+});
+
+test("Banana upscale never falls back to a different key and validates the tier and input", async () => {
+  const harness = createHarness({ providerOverrides: bananaProvider });
+  for (const change of [
+    { providerId: "" }, { providerId: "unknown" }, { size: "8191x8191" },
+    { image: [] }, { image: [INPUT, INPUT] }, { image: "" }, { requestId: "/invalid" },
+  ]) {
+    assert.equal((await harness.upscale({ ...bananaInput, ...change })).status, 400);
+  }
+  assert.deepEqual(harness.requests, []);
+  assert.deepEqual(harness.transactions, []);
+  assert.equal((await createHarness().upscale(bananaInput)).status, 400);
+});
+
+test("a refused Banana edit reaches a failed job and is refunded once across retries", async () => {
+  const harness = createHarness({
+    providerOverrides: bananaProvider,
+    upstream: async () => ({ ok: true, status: 200, text: JSON.stringify({ promptFeedback: { blockReason: "SAFETY" } }) }),
+  });
+  await harness.upscale(bananaInput);
+  const job = await harness.settled(bananaInput.requestId);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /SAFETY/);
+  assert.equal((await harness.upscale(bananaInput)).body.job.status, "failed");
+  assert.deepEqual(harness.transactions.map(({ type }) => type), ["spend", "refund"]);
+  assert.equal(harness.balance, 100);
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.archived.size, 0);
+});
 
 test("HTTP upscale adapter sends multipart fields and charges the image rate", async () => {
   const harness = createHarness({

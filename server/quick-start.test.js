@@ -25,7 +25,7 @@ function makeAppFixture(t, envText) {
       fs.copyFileSync(path.join(repoRoot, "server", name), path.join(rootDir, "server", name));
     }
   }
-  for (const name of ["gpt-image-2-sizes.js", "gpt-image-models.js"]) {
+  for (const name of ["gpt-image-2-sizes.js", "gpt-image-models.js", "nano-banana-3.js"]) {
     fs.copyFileSync(path.join(repoRoot, "public", name), path.join(rootDir, "public", name));
   }
   for (const name of ["quick-start.cmd", "quick-start.command", "quick-start.sh", "scripts/quick-start.js"]) {

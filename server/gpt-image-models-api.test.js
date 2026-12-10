@@ -82,6 +82,7 @@ function createApiHarness({ upstream, providerOverrides = {} } = {}) {
     "./image-routing": require("./image-routing"),
     "./comfyui-manager": { createComfyUiManager: () => ({ ensureReady: async () => ({ ready: true }), status: async () => ({ ready: true }) }) },
     "../public/gpt-image-models": require("../public/gpt-image-models"),
+    "../public/nano-banana-3": require("../public/nano-banana-3"),
     "./upstream-http": {
       requestText: async (url, options) => {
         requests.push({ url, ...options });
@@ -337,6 +338,41 @@ test("147 nano banana 2.1 uses chat completions and the Banana 2 canvas rate", a
   assert.equal(harness.balance, 94);
   assert.deepEqual(harness.transactions.map(({ delta, type }) => ({ delta, type })), [{ delta: -6, type: "spend" }]);
   assert.deepEqual(harness.usage, [{ userId: 7, route: "images/generations", model, cost: 6, status: "ok" }]);
+});
+
+test("147 nano banana 3 token uses native generateContent with the requested 8K size", async () => {
+  const model = "gemini-nano-banana-3-token";
+  const harness = createApiHarness({
+    providerOverrides: { defaultModel: model, models: [{ id: model, label: "nano banana 3 Token" }] },
+    upstream: (url, options) => {
+      assert.equal(url, "https://147ai.com/v1beta/models/gemini-nano-banana-3-token:generateContent");
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers["x-goog-api-key"], "test-key-not-a-real-credential");
+      assert.equal(options.timeoutMs, TIMEOUT_MS);
+      const payload = JSON.parse(options.body);
+      assert.deepEqual(payload.generationConfig.imageConfig, { aspectRatio: "16:9", imageSize: "8K" });
+      assert.equal(payload.contents[0].parts[0].text, "Preserve the reference subject in a watercolor scene");
+      assert.deepEqual(payload.contents[0].parts[1], { inlineData: { mimeType: "image/png", data: PNG.toString("base64") } });
+      return { ok: true, status: 200, text: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG.toString("base64") } }] } }] }) };
+    },
+  });
+  const result = await harness.generate(input(model, INPUT_MODES[1], { size: "10880x6120" }));
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.data, [{ url: IMAGE_URL }]);
+  assert.deepEqual(result.body.imageConfig, { aspectRatio: "16:9", imageSize: "8K" });
+  assert.equal(harness.requests.length, 1);
+});
+
+test("nano banana 3 token without an image refunds and explains the reason", async () => {
+  const model = "gemini-nano-banana-3-token";
+  const harness = createApiHarness({
+    providerOverrides: { defaultModel: model, models: [{ id: model, label: "nano banana 3 Token" }] },
+    upstream: () => ({ ok: true, status: 200, text: JSON.stringify({ candidates: [{ finishReason: "IMAGE_SAFETY", content: { parts: [] } }] }) }),
+  });
+  const result = await harness.generate(input(model, INPUT_MODES[0]));
+  assert.equal(result.status, 502);
+  assert.match(result.body.error, /Nano Banana 3 未返回图片.*IMAGE_SAFETY/);
+  assert.equal(harness.balance, 100);
 });
 
 test("a chat image response without an image reports the upstream reason and refunds", async () => {

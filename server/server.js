@@ -11,6 +11,7 @@ const { createKlingCli, isKlingProvider } = require("./kling-cli");
 const { isCprtProvider, buildCprtCreatePayload, normalizeCprtTask } = require("./cprt-provider");
 const { imageReferences, isGptImage2Model, selectImageUpstreamRequest } = require("./image-routing");
 const gptImageModels = require("../public/gpt-image-models");
+const nanoBanana3 = require("../public/nano-banana-3");
 const { requestText } = require("./upstream-http");
 const { createComfyUiManager } = require("./comfyui-manager");
 
@@ -45,6 +46,8 @@ const modelCostRules = {
     "gemini-3-pro-image-preview": 10,
     "gemini-3.1-flash-image-preview": 6,
     "gemini-nano-banana-2.1": 6,
+    "gemini-nano-banana-3": 10,
+    "gemini-nano-banana-3-token": 10,
     "doubao-seedream-5-5-261028": 8,
     "doubao-seedream-5-0-pro-260628": 8,
     "midjourney": 15,
@@ -298,20 +301,15 @@ const DEFAULT_PROVIDERS = {
           { id: "doubao-seedream-5-0-pro-260628", label: "豆包 Seedream 5.0 Pro（火山引擎）" },
         ],
       },
-      "comfyui-local": {
-        label: "本地 ComfyUI（需安装）",
-        adapter: "comfyui",
-        baseUrl: "http://127.0.0.1:8190",
+      "banana-3-token": {
+        label: "Nano Banana 3 Token",
+        adapter: "http",
+        baseUrl: "https://147ai.com/v1",
         apiKey: "",
-        defaultModel: "RealESRGAN_x4plus.pth",
-        autoStart: false,
-        keepAlive: true,
-        installDir: "",
-        pythonPath: "",
-        port: 8190,
-        workflowPath: "workflows/comfyui/realesrgan-upscale-api.json",
+        defaultModel: gptImageModels.NANO_BANANA_3_TOKEN_MODEL,
+        autoAddNanoBanana3: false,
         models: [
-          { id: "RealESRGAN_x4plus.pth", label: "RealESRGAN x4plus（本地超分）", capabilities: ["upscale"], maxScale: 4, maxEdge: 4096 },
+          { id: gptImageModels.NANO_BANANA_3_TOKEN_MODEL, label: "Nano Banana 3 Token（1K–8K）" },
         ],
       },
     },
@@ -427,15 +425,6 @@ function ensureManagedProviders(providers) {
     providers[kind].items["kling-cli"] = managedKlingProvider();
     if (!providers[kind].default) providers[kind].default = "kling-cli";
   }
-  ensureLocalComfyUiProvider(providers);
-  return providers;
-}
-
-function ensureLocalComfyUiProvider(providers) {
-  const group = providers?.image;
-  if (!group || !group.items) return providers;
-  const hasComfy = Object.values(group.items).some((item) => item?.adapter === "comfyui");
-  if (!hasComfy) group.items["comfyui-local"] = JSON.parse(JSON.stringify(DEFAULT_PROVIDERS.image.items["comfyui-local"]));
   return providers;
 }
 
@@ -550,6 +539,7 @@ function normalizeProviderItem(pdef) {
     apiKey: String(pdef.apiKey || ""),
     defaultModel: String(pdef.defaultModel || ""),
     models,
+    ...(pdef.autoAddNanoBanana3 === false ? { autoAddNanoBanana3: false } : {}),
     ...(capabilities.length ? { capabilities } : {}),
     ...(Number.isFinite(maxScale) && maxScale > 0 ? { maxScale } : {}),
     ...(Number.isFinite(maxEdge) && maxEdge > 0 ? { maxEdge } : {}),
@@ -634,6 +624,7 @@ async function publicProvidersStatus() {
         baseUrl: item.baseUrl,
         defaultModel: item.defaultModel,
         models: item.models,
+        ...(item.autoAddNanoBanana3 === false ? { autoAddNanoBanana3: false } : {}),
         ...(item.capabilities ? { capabilities: item.capabilities } : {}),
         ...(item.maxScale ? { maxScale: item.maxScale } : {}),
         ...(item.maxEdge ? { maxEdge: item.maxEdge } : {}),
@@ -1004,7 +995,7 @@ async function handleApi(req, res, url) {
       return;
     }
     const body = action === "/cancel" ? await readJson(req) : {};
-    const job = findComfyUpscaleJob(jobId, found.user.id, {
+    const job = findUpscaleJob(jobId, found.user.id, {
       providerId: body.providerId || url.searchParams.get("providerId") || "",
       promptId: body.promptId || url.searchParams.get("promptId") || "",
     });
@@ -1013,11 +1004,15 @@ async function handleApi(req, res, url) {
       return;
     }
     if (action === "/result") {
-      sendJson(res, 200, await readComfyUpscaleResult(job));
+      if (job.status !== "done") throw upscaleError("放大结果尚未就绪", 409);
+      sendJson(res, 200, job.provider.adapter === "comfyui" ? await readComfyUpscaleResult(job) : job.result);
       return;
     }
-    if (action === "/cancel") await cancelComfyUpscaleJob(job);
-    sendJson(res, 200, { job: comfyUpscaleJobView(job) });
+    if (action === "/cancel") {
+      if (job.provider.adapter !== "comfyui") throw upscaleError("Banana 3 请求提交后无法取消", 409);
+      await cancelComfyUpscaleJob(job);
+    }
+    sendJson(res, 200, { job: upscaleJobView(job) });
     return;
   }
 
@@ -1025,6 +1020,11 @@ async function handleApi(req, res, url) {
     const found = requireUser(req);
     const body = await readJson(req);
     const provider = getProvider("image", body.providerId);
+    if (nanoBanana3.isTokenModel(body.model)) {
+      const job = startBananaUpscaleJob(provider, body, found.user.id);
+      sendJson(res, 202, { job: upscaleJobView(job) });
+      return;
+    }
     if (!UPSCALE_ADAPTERS.has(provider.adapter)) {
       throw upscaleError(`当前 Provider 不支持超分适配器：${provider.adapter || "未知"}`, 400);
     }
@@ -1065,7 +1065,7 @@ async function handleApi(req, res, url) {
       const imageBlob = await imageSourceToBlob(source);
       if (!imageBlob) throw upscaleError("输入图片解析失败", 400);
       const job = startComfyUpscaleJob({ provider, requestBody, imageBlob, workflowTemplate, userId: found.user.id });
-      sendJson(res, 202, { job: comfyUpscaleJobView(job) });
+      sendJson(res, 202, { job: upscaleJobView(job) });
       return;
     }
     const cost = costFor("image", model);
@@ -1202,12 +1202,16 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, data);
       return;
     }
-    const upstreamRequest = isChatImageModel(model) ? null : selectImageUpstreamRequest(provider, body);
+    const nativeGemini = nanoBanana3.isTokenModel(model);
+    const upstreamRequest = nativeGemini || isChatImageModel(model) ? null : selectImageUpstreamRequest(provider, body);
     const cost = costFor("image", model);
     adjustBalance({ userId: found.user.id, delta: -cost, type: "spend", description: `image ${model}` });
     try {
       let data;
-      if (isChatImageModel(model)) {
+      if (nativeGemini) {
+        // Nano Banana 3 Token 按官方 generateContent 方式调用，才能指定 1K–8K 分辨率
+        data = await geminiNativeImageGenerate(provider, model, refImages, body);
+      } else if (isChatImageModel(model)) {
         // gemini 香蕉系（如 147ai.com）不走 images 端点，改用 /chat/completions 对话生图
         data = await chatImageGenerate(provider, model, refImages, body);
       } else if (upstreamRequest.mode === "multipart") {
@@ -1949,6 +1953,7 @@ function ensureProvider(provider) {
 // 部分上游（如 147ai.com）把 gemini 香蕉系图像模型挂在对话接口而非图像端点，
 // 这类模型必须走 /chat/completions，从返回的 markdown / data URL 里取图。
 function isChatImageModel(model) {
+  if (nanoBanana3.isTokenModel(model)) return false;
   return /gemini.*(?:image|banana)/i.test(String(model || ""));
 }
 
@@ -2052,6 +2057,55 @@ async function chatImageGenerate(provider, model, refImages, body) {
   return { data: [{ url }] };
 }
 
+// Gemini 原生 generateContent：分辨率写进 generationConfig.imageConfig（官方方式）。
+// 147 等 new-api 中转在站点根路径下提供 /v1beta/models/{model}:generateContent。
+async function geminiNativeImageGenerate(provider, model, refImages, body) {
+  ensureProvider(provider);
+  const images = [];
+  for (const source of Array.isArray(refImages) ? refImages.filter(Boolean) : []) {
+    const blob = await imageSourceToBlob(source);
+    if (!blob) {
+      const error = new Error("参考图解析失败，无法发送到 Nano Banana 3");
+      error.statusCode = 400;
+      throw error;
+    }
+    images.push({ mimeType: blob.type || "image/png", data: Buffer.from(await blob.arrayBuffer()).toString("base64") });
+  }
+  const payload = nanoBanana3.buildRequest(body?.prompt, images, body?.size);
+  const root = provider.baseUrl.replace(/\/+$/, "").replace(/\/v1(?:beta)?$/i, "");
+  const url = `${root}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  let response;
+  try {
+    // 官方建议 8K 请求的客户端超时至少 300 秒。
+    response = await requestText(url, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "x-goog-api-key": provider.apiKey },
+      body: JSON.stringify(payload),
+      timeoutMs: GPT_IMAGE_2_TIMEOUT_MS,
+    });
+  } catch (error) {
+    throw wrapUpstreamNetworkError(provider, error, GPT_IMAGE_2_TIMEOUT_MS);
+  }
+  let data;
+  try {
+    data = response.text ? JSON.parse(response.text) : null;
+  } catch {
+    data = { raw: response.text };
+  }
+  if (!response.ok) {
+    const error = new Error(data?.error?.message || data?.message || data?.raw || `upstream HTTP ${response.status}`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  const image = nanoBanana3.extractImage(data);
+  if (!image) {
+    const error = new Error(nanoBanana3.describeFailure(data));
+    error.statusCode = 502;
+    throw error;
+  }
+  return { data: [{ url: image }], imageConfig: payload.generationConfig.imageConfig };
+}
+
 function upscaleError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -2145,8 +2199,8 @@ async function comfyFetch(provider, route, options = {}) {
   return { response, text };
 }
 
-const comfyUpscaleJobs = new Map();
-const COMFY_JOB_TTL_MS = 30 * 60 * 1000;
+const upscaleJobs = new Map();
+const UPSCALE_JOB_TTL_MS = 30 * 60 * 1000;
 const COMFY_POLL_MS = 750;
 const COMFY_QUEUE_POLL_MS = 1500;
 const COMFY_MAX_POLL_FAILURES = 8;
@@ -2160,15 +2214,15 @@ function comfyJsonBody(text) {
   try { return text ? JSON.parse(text) : {}; } catch { return {}; }
 }
 
-function purgeComfyUpscaleJobs() {
+function purgeFinishedUpscaleJobs() {
   const now = Date.now();
-  for (const [id, job] of comfyUpscaleJobs) {
-    if (job.finishedAt && now - job.finishedAt > COMFY_JOB_TTL_MS) comfyUpscaleJobs.delete(id);
+  for (const [id, job] of upscaleJobs) {
+    if (job.finishedAt && now - job.finishedAt > UPSCALE_JOB_TTL_MS) upscaleJobs.delete(id);
   }
 }
 
 function newComfyUpscaleJob({ id, provider, model, userId, promptId = "" }) {
-  purgeComfyUpscaleJobs();
+  purgeFinishedUpscaleJobs();
   const job = {
     id,
     userId,
@@ -2189,11 +2243,11 @@ function newComfyUpscaleJob({ id, provider, model, userId, promptId = "" }) {
     output: null,
     result: null,
   };
-  comfyUpscaleJobs.set(id, job);
+  upscaleJobs.set(id, job);
   return job;
 }
 
-function comfyUpscaleJobView(job) {
+function upscaleJobView(job) {
   return {
     id: job.id,
     status: job.status,
@@ -2202,11 +2256,92 @@ function comfyUpscaleJobView(job) {
     queuePosition: job.queuePosition,
     promptId: job.promptId,
     providerId: job.provider.id,
+    model: job.model,
     error: job.error,
     createdAt: job.createdAt,
     finishedAt: job.finishedAt,
     cancelWaiting: job.cancelWaiting,
   };
+}
+
+const BANANA_UPSCALE_PROMPT = "以这张原图为唯一参考，输出同一画面的高分辨率放大图。保持构图、边界、人物身份、物体形状、色彩、光照以及原有文字和标识。只提升清晰度与自然纹理，不重新设计、裁剪、加字或添加物体。";
+
+function startBananaUpscaleJob(provider, body, userId) {
+  const model = nanoBanana3.TOKEN_MODEL;
+  // getProvider normally falls back to the global default. A paid upscale must use the selected key.
+  if (!body.providerId || body.providerId !== provider.id || (provider.adapter && provider.adapter !== "http") || !modelForProvider(provider, model)) {
+    throw upscaleError("请选择包含 Nano Banana 3 Token 的图片渠道");
+  }
+  const size = body.size;
+  if (!Object.values(nanoBanana3.SIZE_TABLE).some((sizes) => sizes.includes(size))) {
+    throw upscaleError("请选择 Nano Banana 3 支持的输出尺寸");
+  }
+  const sources = Array.isArray(body.image) ? body.image : [body.image];
+  if (sources.length !== 1 || typeof sources[0] !== "string" || !/^(?:data:image\/[a-z0-9.+-]+;base64,\S|https?:\/\/)/i.test(sources[0])) {
+    throw upscaleError("请提供一张输入图片");
+  }
+  const id = body.requestId === undefined ? crypto.randomBytes(12).toString("hex") : String(body.requestId);
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) throw upscaleError("放大请求 ID 无效");
+  const projectId = String(body.projectId || "");
+  purgeFinishedUpscaleJobs();
+  const existing = upscaleJobs.get(id);
+  if (existing) {
+    if (existing.userId !== userId || existing.provider.id !== provider.id || existing.model !== model || existing.size !== size || existing.projectId !== projectId) {
+      throw upscaleError("该请求 ID 已被其他任务使用", 409);
+    }
+    return existing;
+  }
+  ensureProvider(provider);
+  const cost = costFor("image", model);
+  adjustBalance({ userId, delta: -cost, type: "spend", description: `upscale ${model}` });
+  const job = {
+    id, userId, model, size, projectId, provider: { id: provider.id, adapter: "http" },
+    createdAt: Date.now(), status: "running", stage: "upscaling", error: "", finishedAt: 0,
+  };
+  upscaleJobs.set(id, job);
+  void runBananaUpscaleJob(job, provider, sources[0], String(body.projectName || ""), cost);
+  return job;
+}
+
+async function runBananaUpscaleJob(job, provider, source, projectName, cost) {
+  try {
+    const result = await geminiNativeImageGenerate(provider, job.model, [source], { prompt: BANANA_UPSCALE_PROMPT, size: job.size });
+    const image = result.data[0].url;
+    if (!image.startsWith("data:image/")) throw upscaleError("Nano Banana 3 返回了非图片结果", 502);
+    job.result = result;
+    if (job.projectId) {
+      // Archive the upstream bytes once. Reloading and polling return only this local file reference.
+      job.stage = "saving";
+      try {
+        const history = await saveHistoryFile({
+          projectId: job.projectId, projectName: projectName.replace(/\.{2,}/g, "…"), historyId: crypto.randomBytes(8).toString("hex"),
+          type: "image", mime: "image/png", model: job.model, dataBase64: image,
+          prompt: `[图像放大 · ${result.imageConfig.imageSize} · ${result.imageConfig.aspectRatio}]`,
+        });
+        if (history.ok) job.result = { imageConfig: result.imageConfig, history, data: [{ url: history.fileUrl }] };
+      } catch (archiveError) {
+        // Leave the original available to the browser even if its disk archive is unavailable.
+        console.error(`[upscale] history archive failed: ${archiveError.message}`);
+      }
+    }
+    job.status = "done";
+  } catch (error) {
+    job.error = error.message || "Nano Banana 3 放大失败";
+    job.status = "failed";
+  }
+  job.stage = job.status;
+  job.finishedAt = Date.now();
+  try {
+    if (job.status === "failed") {
+      adjustBalance({ userId: job.userId, delta: cost, type: "refund", description: `refund upscale ${job.model}: ${job.error}` });
+    }
+    recordApiUsage({
+      userId: job.userId, route: "images/upscale", model: job.model,
+      cost: job.status === "done" ? cost : 0, status: job.status === "done" ? "ok" : `error: ${job.error}`,
+    });
+  } catch (billingError) {
+    console.error(`[upscale] billing record failed: ${billingError.message}`);
+  }
 }
 
 function startComfyUpscaleJob({ provider, requestBody, imageBlob, workflowTemplate, userId }) {
@@ -2216,12 +2351,15 @@ function startComfyUpscaleJob({ provider, requestBody, imageBlob, workflowTempla
 }
 
 // A job the server no longer remembers (for example after a restart) continues from ComfyUI's own prompt_id.
-function findComfyUpscaleJob(id, userId, { providerId, promptId }) {
-  purgeComfyUpscaleJobs();
-  const existing = comfyUpscaleJobs.get(id);
+function findUpscaleJob(id, userId, { providerId, promptId }) {
+  purgeFinishedUpscaleJobs();
+  const existing = upscaleJobs.get(id);
   if (existing) return existing.userId === userId ? existing : null;
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(promptId || ""))) return null;
-  const provider = getProvider("image", providerId);
+  // Old installations sometimes used the previously injected preset without saving it to disk.
+  const provider = providerId === "comfyui-local" && !runtimeSettings.providers.image.items[providerId]
+    ? { id: providerId, adapter: "comfyui", baseUrl: "http://127.0.0.1:8190", defaultModel: "RealESRGAN_x4plus.pth" }
+    : getProvider("image", providerId);
   if (provider.adapter !== "comfyui") return null;
   const job = newComfyUpscaleJob({ id, provider, model: provider.defaultModel || "", userId, promptId });
   void runComfyUpscaleJob(job, async () => {});
@@ -2434,8 +2572,8 @@ async function runComfyUpscaleJob(job, prepare) {
 }
 
 async function stopIdleComfyUi(job) {
-  const sameInstanceRunning = () => [...comfyUpscaleJobs.values()].some((other) =>
-    other !== job && other.status === "running" && comfyBaseUrl(other.provider) === comfyBaseUrl(job.provider));
+  const sameInstanceRunning = () => [...upscaleJobs.values()].some((other) =>
+    other !== job && other.provider.adapter === "comfyui" && other.status === "running" && comfyBaseUrl(other.provider) === comfyBaseUrl(job.provider));
   if (sameInstanceRunning()) return;
   // A managed instance may also have work from the ComfyUI editor. Never
   // shut it down merely because one of the canvas jobs has finished.

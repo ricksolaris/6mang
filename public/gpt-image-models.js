@@ -8,6 +8,8 @@
   const DEFAULT_MODEL = "gpt-image-2.5-flare";
   const NANO_BANANA_21_MODEL = "gemini-nano-banana-2.1";
   const LEGACY_NANO_BANANA_MODEL = "gemini-3.1-flash-image-preview";
+  const NANO_BANANA_3_MODEL = "gemini-nano-banana-3";
+  const NANO_BANANA_3_TOKEN_MODEL = "gemini-nano-banana-3-token";
   const MODELS = [
     { id: DEFAULT_MODEL, label: "GPT Image 2.5 Flare" },
     { id: "gpt-image-2.5-sunburst", label: "GPT Image 2.5 Sunburst" },
@@ -31,7 +33,7 @@
   function isNanoBananaProvider(provider) {
     if (!is147Provider(provider)) return false;
     return (provider?.models || []).some((entry) =>
-      [LEGACY_NANO_BANANA_MODEL, NANO_BANANA_21_MODEL, "gemini-3-pro-image-preview"].includes(entry?.id),
+      [LEGACY_NANO_BANANA_MODEL, NANO_BANANA_21_MODEL, NANO_BANANA_3_MODEL, NANO_BANANA_3_TOKEN_MODEL, "gemini-3-pro-image-preview"].includes(entry?.id),
     );
   }
 
@@ -69,6 +71,8 @@
     DEFAULT_MODEL,
     MODELS,
     NANO_BANANA_21_MODEL,
+    NANO_BANANA_3_MODEL,
+    NANO_BANANA_3_TOKEN_MODEL,
     LEGACY_NANO_BANANA_MODEL,
     isModel,
     is147Provider,

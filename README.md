@@ -4,7 +4,7 @@
 
 截图中的产品图营销流程也可单独使用：[营销物料工作室](apps/marketing-studio/README.md)。Windows 双击根目录 `启动营销物料工作室.vbs`，直接进入独立窗口，无需启动画布；沿用本机图片渠道，生成与历史独立保存。
 
-> **这是 `codex/local-comfyui` 本地 ComfyUI 版本。使用本版的本地图像放大，需要在自己的电脑另外安装 ComfyUI 和 RealESRGAN 超分模型。仓库不包含 ComfyUI、Python、PyTorch 或模型文件，下载画布不等于装好了超分环境。** 安装前先看 [ComfyUI 配置与验收](docs/COMFYUI-SETUP.md)。只运行画布、创作案例或云端生图时，不需要启动 ComfyUI。
+> **图像放大已接入 Nano Banana 3 Token，默认 8K。** 在图片上右键选择「图像放大」，连接原图后手动生成，费用计入所选云端图片渠道。详见[图像放大](#图像放大超分辨率)。
 
 **新用户先看：[给 Codex 的完整部署说明](docs/CODEX-DEPLOY.md)**，包含可直接复制的安装任务、Windows / macOS / Linux 桌面快速启动、安全更新和数据备份。
 
@@ -14,10 +14,10 @@
 
 **本版本使用独立分支 `codex/local-comfyui`，尚未合并 `master`。** 仓库默认首页或旧的 master 下载链接不会下载到这个版本。
 
-- 不熟悉 Git：点击 **[下载 ComfyUI 版 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/codex/local-comfyui.zip)**，解压后按下面步骤启动。
+- 不熟悉 Git：点击 **[下载本分支 ZIP](https://github.com/loverelic0-wq/6mang/archive/refs/heads/codex/local-comfyui.zip)**，解压后按下面步骤启动。
 - 使用 Git：运行 `git clone --branch codex/local-comfyui --single-branch https://github.com/loverelic0-wq/6mang.git`，进入 `6mang` 目录即可。
 
-本次新增本地单用户模式（免登录、无画布积分）、ComfyUI 图像放大、六类「创作案例」和素材批量 ZIP 导出，并调整图片卡片尺寸与画布交互。创作案例的入口和操作见 [使用说明](docs/canvas-cases.md)。本地单用户模式不改变上游云端模型账号的实际计费。
+本版提供本地单用户模式（免登录、无画布积分）、图像放大、六类「创作案例」和素材批量 ZIP 导出。创作案例的入口和操作见 [使用说明](docs/canvas-cases.md)。实际云端调用由对应的上游账号计费。
 
 ### 2026-11-25 更新
 
@@ -155,17 +155,11 @@ GPT Image 2 / 2.5 的高清 4K 请求可能超过 Node 原生 `fetch` 的五分�
 
 ## 图像放大（超分辨率）
 
-「添加节点 → 图像放大」用于保持原图构图与内容的超分辨率处理，输入只接受一条「图片」连线，输出为新的普通图片节点。节点提供 `2x` / `4x` 两档，按模型声明的最大边和像素上限自动缩放目标尺寸，并把原图宽高和最终目标尺寸显示在节点中；失败后保留上一份结果，释放提交锁后可以重试。
+连接一张原图到「图像放大」节点，或在已有图片上右键选择「图像放大」。节点使用 Nano Banana 3 Token，提供 1K、2K、4K、8K 四档，默认 8K。画布按原图匹配模型支持的最接近比例。例如方图的 8K 请求为 8192×8192，16:9 横图为 10880×6120。模型会根据原图重新生成细节，微小文字、纹理可能变化。
 
-超分节点只显示明确声明 `upscale` 能力的图片模型，不会把普通文生图或图片编辑模型当作超分模型。打开「API 设置 → 图片模型」后，在模型池勾选「超分」，填写最大倍数和最大边；可选的云端 HTTP Provider 还要填写超分路径（默认 `/images/upscale`）和 `multipart` / `JSON Base64` 协议。本版默认本地模式不扣画布积分；调用云端仍消耗对应上游账号额度。
+放大使用「API 设置 → 图片模型」中已配置且模型池含 `gemini-nano-banana-3-token` 的渠道。新安装可在预置的「Nano Banana 3 Token」渠道填写该分组的 Key。升级后若没有这个渠道，可点「+ 新增子类」，填写相应的 Base URL、Key 和模型 ID；已有支持该模型的渠道可直接使用。点击生成后，画布把原图发送至所选渠道，费用按其账号规则计算。
 
-新安装的本地 ComfyUI Provider 默认使用 `http://127.0.0.1:8190`，与已有主实例常用的 8188 分开；自动启动默认关闭，安装目录与 Python 路径需要按用户电脑填写。先另装 ComfyUI，把 `RealESRGAN_x4plus.pth` 放进它的 `models/upscale_models/`，再按 [完整步骤](docs/COMFYUI-SETUP.md) 连接、测试并执行一次真实放大。已有配置会保留原地址、模型和工作流，更新源码不会替换它们。
-
-Windows 便携版填好实际路径后可开启「自动启动 ComfyUI」：先复用现有 API，未运行时隐藏启动已安装的 Python，等 API 就绪后再提交工作流；不会自动下载安装 ComfyUI 或模型。macOS/Linux 及其他目录布局先自行启动 ComfyUI，再连接 API。默认保持后台运行，退出画布不强制关闭 ComfyUI。本地失败不会切换到云端收费渠道；普通生图仍用自己的云端图片 Provider。
-
-仓库提供可直接使用的 `workflows/comfyui/realesrgan-upscale-api.json`（仅内置节点），先做模型超分，再按节点目标尺寸缩放，输出 PNG。模型 ID 必须与 ComfyUI 中实际权重文件名一致；不要只把 `.pth` 改名为 `.safetensors`。自定义工作流必须使用 **Save (API Format)** 导出 JSON，不能填写画布蓝图 JSON；支持 `__IMAGE_FILENAME__`、`__IMAGE_SUBFOLDER__`、`__IMAGE_TYPE__`、`__SCALE__`、`__TARGET_WIDTH__`、`__TARGET_HEIGHT__`、`__OUTPUT_FORMAT__`、`__MODEL__` 占位符。设置中的「测试 ComfyUI」只检查工作流可读取及 API 就绪，不能代替一次真实放大验收。
-
-本地放大以后台任务运行：节点显示当前阶段、排队位置、放大百分比和已用时间，运行时可继续操作画布，也可取消。新版本 ComfyUI 按任务 ID 取消；旧版可删除排队任务，运行中的任务会继续计算至结束并丢弃结果，节点显示等待结束，不调用全局中断。刷新页面或重启画布后，只要 ComfyUI 仍在运行，节点会自动接回原任务。进度来自 ComfyUI 的 `/ws`，连不上时任务仍可完成，只是不显示百分比。
+已有画布可以沿用原放大节点、连线和结果。在新版本中再次点击生成时使用 Banana 3。运行中刷新画布，可在当前服务继续运行期间接回原任务。完成后的图片可下载，实际像素以返回图片为准。
 
 画布接口只接受本机地址和同源请求，其他网站发来的请求一律拒绝。通过其他域名（如反向代理）访问时，需要在 `.env` 配置 `HUOBAO_ALLOWED_HOSTS`。
 
